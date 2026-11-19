@@ -1,58 +1,86 @@
-# AGENTS.md — Panduan Operasional Agent (Project Timemark)
+# AGENTS.md — SOP Agent & Indeks Project Timemark
 
-Dokumen ini melengkapi [GEMINI.md](GEMINI.md) dengan aturan operasional spesifik untuk **Project Timemark**: riset / *reverse engineering* target Timemark berbasis **REA (*Reverse Engineer Anything*)** serta perancangan dan implementasi server/fiturnya.
-
----
-
-## 1. Tujuan & Ruang Lingkup Proyek
-
-1. **Investigasi & Analisis Target (REA):** Membedah arsitektur, protokol, API, struktur paket, dan perilaku *runtime* target Timemark secara lokal berbasis bukti (*evidence-first*).
-2. **Rekonstruksi & Implementasi Server:** Membangun ulang atau mengembangkan layanan server/fitur yang dibutuhkan secara bersih, teruji, dan minimal (*KISS / YAGNI*).
-3. **Dokumentasi Terpusat (`vault/`):** Seluruh temuan investigasi, arsitektur, keputusan teknis, dan backlog tugas dipelihara di folder [`vault/`](vault/00-Index.md).
+> **Wajib untuk seluruh AI Agent (Hermes / Gemini / Claude / Antigravity / OpenCode).**
+> Melengkapi [GEMINI.md](GEMINI.md) (Zero Assumptions, Zero Regression, KISS/YAGNI). Setiap laporan bug, permintaan fitur, atau sesi baru **wajib** mengikuti alur Tahap A → B → C di bawah.
 
 ---
 
-## 2. Lingkungan & Konfigurasi Tooling (Windows)
+## 1. Tujuan & Ruang Lingkup
 
-* **Node.js Global (`v24.16.0`):** Terpasang di `C:\Program Files\nodejs\node.exe`. **Jangan mengubah atau meng-upgrade versi global ini** agar proyek lain tidak terdampak.
-* **Runtime Khusus REA (`v24.22.2` terisolasi):**
-  * Node executable: `C:\Users\dikarm\.local\node-rea\node.exe`
-  * Paket REA (`rea-agents@6.8.0`): `C:\Users\dikarm\.local\rea-agents\node_modules\rea-agents\scripts\rea.mjs`
-  * Registrasi MCP Antigravity: `C:\Users\dikarm\.gemini\config\mcp_config.json` (entri `mcpServers.rea`)
-  * Skill lokal proyek: [`.agents/skills/reverse-engineer-anything/SKILL.md`](.agents/skills/reverse-engineer-anything/SKILL.md)
-* **Shell PowerShell:** Jika eksekusi `npm` / `npx` terblokir `ExecutionPolicy` pada `.ps1`, panggil `npm.cmd` / `npx.cmd` atau gunakan executable absolut di atas.
-* **Diagnosis Cepat REA (jika MCP bermasalah):**
+1. **Investigasi Target (REA):** Membedah arsitektur, protokol, API, struktur paket, dan perilaku *runtime* target Timemark (`targets/com.oceangalaxy.camera.new`) berbasis bukti (*evidence-first*).
+2. **Rekonstruksi & Implementasi:** Aplikasi Android (`android-app/`, Kotlin/Gradle) dan layanan server pendukung — bersih, teruji, minimal.
+3. **Dokumentasi Terpusat (`vault/`):** Temuan, arsitektur, keputusan, backlog, dan changelog di [`vault/00-Index.md`](vault/00-Index.md).
+
+---
+
+## 2. Alur Kerja Otomatis (Bug / Update / Fitur Baru)
+
+### Tahap A: Analisa & Rencana (Jangan Langsung Ubah Kode)
+1. **Investigasi hemat context:** Maks. 2–3 sub-agent bila perlu. Baca file hanya pada rentang relevan (`grep` / `read` ±30 baris). Dilarang membuat skrip eksperimen berulang (`probe_v*.py`). Untuk artefak biner/APK gunakan REA (lihat §4).
+2. **File rencana di root repo:** `PLAN.md` dan `PROGRESS.md` (`D:\02. Sintelis\UPT Resor Sintelis 1.21 Bogor\Server\Timemark\`). Tulis ulang dengan tool write (overwrite); jangan `del /f` manual.
+3. **Tulis `PLAN.md` (maks. ~150–200 baris):** **Goal**, **Akar Masalah & Bukti**, **Daftar Task Berurutan** (file + rentang baris + cara verifikasi), **Mitigasi Risiko**. Pilihan desain ambigu: ambil default paling aman sesuai pola kode eksisting (jangan blok menunggu pertanyaan).
+4. **Reset `PROGRESS.md`:** Checkbox `[ ] Task 1`, `[ ] Task 2`, dst. + path file target + perintah verifikasi.
+5. **Catat analisa ke vault:** Entri baru paling atas di [`vault/05-Changelog.md`](vault/05-Changelog.md) (tanggal, gejala/permintaan, ringkasan akar masalah). Temuan REA signifikan → `vault/02-Investigations/INV-xxx-*.md`.
+6. **BERHENTI & LAPOR:** Setelah PLAN/PROGRESS/vault ditulis, **jangan edit kode produksi**; minta konfirmasi User.
+
+### Tahap B: Eksekusi Bertahap (Saat User Bilang Lanjut)
+1. Baca `PROGRESS.md` dan **hanya** bagian Task aktif di `PLAN.md`.
+2. Kerjakan maks. **2–3 Task per giliran**:
+   - Baca teks aktual file sebelum edit (cegah `oldString` mismatch).
+   - Verifikasi tiap perubahan: Android → `cmd /c "cd android-app && gradlew.bat compileDebugKotlin"` (atau `assembleDebug` bila menyentuh resource/manifest); kode lain → uji sintaks/unit test sesuai bahasa.
+   - Ubah `[ ]` → `[x]` di `PROGRESS.md` tiap Task lulus.
+3. **BERHENTI setelah maks. 3 Task**, laporkan: ringkasan + `git diff --stat`, Task pending, dan indikator beban context (sarankan sesi baru bila berat).
+
+### Tahap C: Penutupan & Dokumentasi
+1. Pastikan semua Task di `PROGRESS.md` `[x]`.
+2. **Update vault:**
+   - Lengkapi entri `vault/05-Changelog.md`: solusi, file diubah, status verifikasi.
+   - Perbarui `vault/04-Tasks/Backlog.md`; `vault/01-Architecture/Overview.md` bila alur/arsitektur berubah; ADR baru di `vault/03-Decisions/` untuk keputusan penting.
+3. Tampilkan `git status --short` dan `git diff --stat` sebagai laporan akhir.
+
+---
+
+## 3. Lingkungan & Tooling (Windows)
+
+* **Node.js global (`v24.16.0`):** `C:\Program Files\nodejs\node.exe`. **Jangan ubah/upgrade.**
+* **Runtime REA terisolasi (`v24.22.2`):**
+  * Node: `C:\Users\dikarm\.local\node-rea\node.exe`
+  * REA (`rea-agents@6.8.0`): `C:\Users\dikarm\.local\rea-agents\node_modules\rea-agents\scripts\rea.mjs`
+  * MCP Antigravity: `C:\Users\dikarm\.gemini\config\mcp_config.json` (`mcpServers.rea`)
+  * Skill lokal: [`.agents/skills/reverse-engineer-anything/SKILL.md`](.agents/skills/reverse-engineer-anything/SKILL.md)
+* **PowerShell:** Jika `npm`/`npx` terblokir `ExecutionPolicy`, pakai `npm.cmd`/`npx.cmd` atau path absolut.
+* **Diagnosis REA:**
   ```powershell
   & "$HOME\.local\node-rea\node.exe" "$HOME\.local\rea-agents\node_modules\rea-agents\scripts\rea.mjs" doctor --client antigravity --skill --json
   ```
 
 ---
 
-## 3. Aturan Kerja Reverse Engineering (REA)
+## 4. Aturan Reverse Engineering (REA)
 
-1. **Kapan Memakai REA vs Tool Biasa:**
-   * Gunakan tool MCP/CLI **REA** hanya saat menyelidiki artefak biner, paket terkompilasi/bundel (APK, ASAR, EXE/PE, ELF, .NET, Web/HAR), hasil dekompilasi, atau perilaku *runtime* yang kode sumbernya tidak tersedia.
-   * Untuk kode sumber yang ditulis sendiri di repositori ini, gunakan tool pembacaan/pencarian file biasa—jangan menjalankan *readiness check* REA berulang kali tanpa indikasi error.
-2. **Disiplin Bukti (*Evidence-First*):**
-   * Setiap kesimpulan teknis hasil REA **wajib** menyertakan bukti teramati (jalur artefak/file, hash/versi, simbol/alamat/endpoint/payload, atau output tool) serta mencatat bagian yang masih belum terkonfirmasi (`unknowns` / batasan analisis).
-   * Pisahkan secara tegas antara **fakta teramati** dari target dan **hipotesis/inferensi** agent.
-3. **Kepatuhan Hukum & Keamanan:**
-   * Analisis hanya dilakukan pada perangkat lunak/target milik sendiri atau yang memiliki izin sah untuk diteliti demi interoperabilitas, riset, dan pemeliharaan sistem.
-   * Dilarang keras menyimpan kredensial, token otentikasi, API key, kunci privat, atau data sensitif pengguna dari hasil tangkapan jaringan/ekstraksi ke dalam `vault/` atau kode sumber.
+1. **REA vs tool biasa:** REA hanya untuk artefak biner/terkompilasi (APK, ASAR, EXE/PE, ELF, .NET, Web/HAR), hasil dekompilasi, atau perilaku *runtime* tanpa sumber. Kode sendiri di repo → tool baca/cari biasa; jangan *readiness check* REA berulang tanpa indikasi error.
+2. **Evidence-first:** Kesimpulan REA wajib menyertakan bukti (path artefak, hash/versi, simbol/alamat/endpoint/payload, output tool) + `unknowns`. Pisahkan **fakta teramati** dan **hipotesis**.
+3. **Hukum & keamanan:** Hanya target milik sendiri/berizin (interoperabilitas, riset, pemeliharaan). **Dilarang** menyimpan kredensial, token, API key, kunci privat, atau data sensitif pengguna ke `vault/` atau kode.
 
 ---
 
-## 4. Alur Kerja: Investigasi → Desain → Implementasi
+## 5. Peta Dokumen Vault (`vault/`)
 
-1. **Riset Target:** Jalankan investigasi terarah dengan REA → catat temuan mentah & bukti terverifikasi di [`vault/02-Investigations/`](vault/02-Investigations/README.md).
-2. **Pemetaan Arsitektur & Keputusan:** Perbarui [`vault/01-Architecture/Overview.md`](vault/01-Architecture/Overview.md) dan catat keputusan arsitektural penting sebagai ADR di [`vault/03-Decisions/`](vault/03-Decisions/).
-3. **Implementasi Terkontrol:** Tulis kode server/fitur secara modular, lintas-platform (*OS agnostic*), dengan cakupan perubahan minimal.
-4. **Verifikasi Mandiri:** Jalankan uji sintaks, unit test, atau build check sebelum mengakhiri giliran, lalu perbarui status di [`vault/04-Tasks/Backlog.md`](vault/04-Tasks/Backlog.md).
+Baca **hanya bagian relevan** dengan tugas aktif. Format Markdown kompatibel Obsidian (`[[wiki-link]]` / link relatif). Jangan duplikasi kode panjang; simpan ringkasan kontrak, alur, skema, dan link file.
+
+| Berkas | Peran | Kapan |
+| :--- | :--- | :--- |
+| `vault/00-Index.md` | Indeks utama vault. | Tautkan setiap dokumen baru. |
+| `vault/05-Changelog.md` | Log agent: analisa akar masalah, perbaikan, update per tanggal. | Wajib di Tahap A dan C. |
+| `vault/01-Architecture/Overview.md` | Arsitektur sistem & alur. | Perubahan desain/alur. |
+| `vault/02-Investigations/` | Temuan REA (`INV-xxx`, pakai `_Template-Investigation.md`). | Investigasi target. |
+| `vault/03-Decisions/` | ADR (pakai `_Template-ADR.md`). | Keputusan teknis penting. |
+| `vault/04-Tasks/Backlog.md` | Status backlog tugas. | Tahap C. |
+| `GEMINI.md` | Prinsip & etika coding. | Metodologi kerja. |
 
 ---
 
-## 5. Sinkronisasi Knowledge Vault (`vault/`)
+## 6. Aturan Build & Release
 
-* Gunakan format Markdown standar yang kompatibel dengan Obsidian (`[[wiki-link]]` atau tautan Markdown relatif).
-* Setelah menyelesaikan investigasi REA yang signifikan atau perubahan desain penting, perbarui catatan terkait di `vault/` dan tautkan ke dokumen indeks [`vault/00-Index.md`](vault/00-Index.md).
-* Jangan menduplikasi isi kode panjang ke dalam vault; cukup simpan ringkasan kontrak, alur, skema data, serta tautan ke berkas terkait.
+* **AI dilarang** menjalankan build rilis/signing (`gradlew assembleRelease`, `bundleRelease`) atau deploy/instal ke perangkat tanpa perintah eksplisit User.
+* **Batas toleransi:** Hanya `compileDebugKotlin` / `assembleDebug` untuk cek galat; build rilis dilakukan User manual.

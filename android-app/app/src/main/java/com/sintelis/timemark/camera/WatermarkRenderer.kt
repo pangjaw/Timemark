@@ -20,11 +20,17 @@ import java.io.File
 import java.time.LocalDateTime
 import kotlin.math.min
 
+data class StampedPhotoResult(
+    val stamped: Bitmap,
+    val original: Bitmap
+)
+
 object WatermarkRenderer {
 
     /**
      * Loads a captured JPEG file, applies its camera EXIF orientation so pixels are upright,
-     * crops to 1:1 if requested, and stamps the Timemark-style overlay at full resolution.
+     * crops to 1:1 if requested, applies device tilt rotation, and returns both the original
+     * unwatermarked bitmap and the full-resolution stamped bitmap.
      */
     fun decodeAndStamp(
         context: Context,
@@ -33,8 +39,9 @@ object WatermarkRenderer {
         location: LocationState,
         config: WatermarkConfig,
         squareCrop: Boolean = false,
-        includeTime: Boolean = true
-    ): Bitmap {
+        includeTime: Boolean = true,
+        deviceTiltDegrees: Int = 0
+    ): StampedPhotoResult {
         val rawBitmap = BitmapFactory.decodeFile(rawFile.absolutePath)
             ?: error("Gagal membaca hasil tangkapan kamera.")
 
@@ -60,10 +67,19 @@ object WatermarkRenderer {
             upright
         }
 
-        val mutable = framed.copy(Bitmap.Config.ARGB_8888, true)
-        if (mutable !== framed) {
-            framed.recycle()
+        val normalizedTilt = ((deviceTiltDegrees % 360) + 360) % 360
+        val orientedOriginal = if (normalizedTilt != 0) {
+            val matrix = Matrix().apply { postRotate(normalizedTilt.toFloat()) }
+            val rotated = Bitmap.createBitmap(framed, 0, 0, framed.width, framed.height, matrix, true)
+            if (rotated !== framed) {
+                framed.recycle()
+            }
+            rotated
+        } else {
+            framed
         }
+
+        val mutable = orientedOriginal.copy(Bitmap.Config.ARGB_8888, true)
         val regularFace = ResourcesCompat.getFont(context, R.font.roboto_condensed_regular)
             ?: Typeface.create("sans-serif-condensed", Typeface.NORMAL)
         val boldFace = ResourcesCompat.getFont(context, R.font.roboto_condensed_bold)
@@ -78,7 +94,7 @@ object WatermarkRenderer {
             boldFace = boldFace,
             includeTime = includeTime
         )
-        return mutable
+        return StampedPhotoResult(stamped = mutable, original = orientedOriginal)
     }
 
     fun drawOverlay(

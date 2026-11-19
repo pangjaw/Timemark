@@ -109,16 +109,7 @@ class PhotoStorageManager(private val context: Context) {
         location: LocationState
     ): Pair<File, Uri?> {
         val dateStr = presetDateTime.toLocalDate().toString()
-        val now = LocalDateTime.now()
-        val uniqueSuffix = String.format(
-            java.util.Locale.US,
-            "%02d%02d%02d_%03d",
-            now.hour,
-            now.minute,
-            now.second,
-            (System.currentTimeMillis() % 1000).toInt()
-        )
-        val fileName = "TIMEMARK_${dateStr.replace("-", "")}_$uniqueSuffix.jpg"
+        val fileName = "TIMEMARK_${dateStr.replace("-", "")}_${uniqueTimestampSuffix()}.jpg"
         val relativeDir = "Pictures/Timemark/FotoLangsung/$dateStr"
         val internalDir = File(context.filesDir, "photos/FotoLangsung/$dateStr")
         internalDir.mkdirs()
@@ -129,16 +120,47 @@ class PhotoStorageManager(private val context: Context) {
         return internalFile to mediaUri
     }
 
-    fun deleteCapturedPhoto(photo: CapturedSlotPhoto) {
+    fun saveOriginalPhoto(
+        bitmap: Bitmap,
+        presetDateTime: LocalDateTime,
+        location: LocationState
+    ): Uri? {
+        val dateStr = presetDateTime.toLocalDate().toString()
+        val fileName = "ASLI_${dateStr.replace("-", "")}_${uniqueTimestampSuffix()}.jpg"
+        val relativeDir = "Pictures/Timemark/Asli/$dateStr"
+        val tempFile = File(context.cacheDir, "orig_${System.nanoTime()}.jpg")
+        return try {
+            writeJpegWithExif(bitmap, tempFile, presetDateTime, location)
+            publishToMediaStore(tempFile, relativeDir, fileName)
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    private fun uniqueTimestampSuffix(): String {
+        val now = LocalDateTime.now()
+        return String.format(
+            java.util.Locale.US,
+            "%02d%02d%02d_%03d",
+            now.hour,
+            now.minute,
+            now.second,
+            (System.currentTimeMillis() % 1000).toInt()
+        )
+    }
+
+    fun deleteCapturedPhoto(photo: CapturedSlotPhoto, deleteFromGallery: Boolean = true) {
         runCatching {
             val file = File(photo.localPath)
             if (file.exists()) {
                 file.delete()
             }
         }
-        photo.mediaStoreUri?.let { uriStr ->
-            runCatching {
-                context.contentResolver.delete(Uri.parse(uriStr), null, null)
+        if (deleteFromGallery) {
+            photo.mediaStoreUri?.let { uriStr ->
+                runCatching {
+                    context.contentResolver.delete(Uri.parse(uriStr), null, null)
+                }
             }
         }
     }

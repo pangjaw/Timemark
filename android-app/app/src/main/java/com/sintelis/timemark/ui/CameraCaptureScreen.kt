@@ -1,6 +1,7 @@
 package com.sintelis.timemark.ui
 
 import android.graphics.Bitmap
+import android.view.OrientationEventListener
 import android.widget.Toast
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
@@ -8,6 +9,8 @@ import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -101,7 +106,7 @@ fun CameraCaptureScreen(
     onEditDate: (() -> Unit)? = null,
     onEditBrand: (() -> Unit)? = null,
     onDeleteActiveSlot: () -> Unit,
-    onPhotoCaptured: suspend (stampedBitmap: Bitmap, presetDateTime: LocalDateTime) -> Unit,
+    onPhotoCaptured: suspend (stampedBitmap: Bitmap, originalBitmap: Bitmap, presetDateTime: LocalDateTime) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -110,6 +115,36 @@ fun CameraCaptureScreen(
 
     var flashMode by remember { mutableIntStateOf(ImageCapture.FLASH_MODE_AUTO) }
     var isCapturing by remember { mutableStateOf(false) }
+    var bitmapTiltDegrees by remember { mutableIntStateOf(0) }
+    var overlayRotationTarget by remember { mutableFloatStateOf(0f) }
+    val animatedOverlayRotation by animateFloatAsState(
+        targetValue = overlayRotationTarget,
+        animationSpec = tween(durationMillis = 220),
+        label = "watermarkTilt"
+    )
+
+    DisposableEffect(context) {
+        val listener = object : OrientationEventListener(context) {
+            override fun onOrientationChanged(orientation: Int) {
+                val snapped = snapTiltDegrees(orientation, bitmapTiltDegrees)
+                if (snapped != bitmapTiltDegrees) {
+                    bitmapTiltDegrees = snapped
+                    val desiredOverlay = when (snapped) {
+                        90 -> -90f
+                        180 -> 180f
+                        270 -> 90f
+                        else -> 0f
+                    }
+                    val delta = ((desiredOverlay - overlayRotationTarget + 540f) % 360f) - 180f
+                    overlayRotationTarget += delta
+                }
+            }
+        }
+        if (listener.canDetectOrientation()) {
+            listener.enable()
+        }
+        onDispose { listener.disable() }
+    }
 
     val activePresetDateTime = when (mode) {
         is CameraMode.Scheduled ->
@@ -361,16 +396,22 @@ fun CameraCaptureScreen(
                         is CameraMode.Inspection -> "Pemeriksaan"
                         is CameraMode.Direct -> null
                     }
-                    WatermarkPreviewOverlay(
-                        presetDateTime = activePresetDateTime,
-                        location = location,
-                        config = watermarkConfig,
-                        slotBadgeText = badgeLabel,
-                        includeTime = modeRequiresTime,
-                        onClickDate = if (mode is CameraMode.Direct) onEditDate else null,
-                        onClickLocation = onEditLocation,
-                        onClickBrand = onEditBrand
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { rotationZ = animatedOverlayRotation }
+                    ) {
+                        WatermarkPreviewOverlay(
+                            presetDateTime = activePresetDateTime,
+                            location = location,
+                            config = watermarkConfig,
+                            slotBadgeText = badgeLabel,
+                            includeTime = modeRequiresTime,
+                            onClickDate = if (mode is CameraMode.Direct) onEditDate else null,
+                            onClickLocation = onEditLocation,
+                            onClickBrand = onEditBrand
+                        )
+                    }
                 }
             }
         }
@@ -460,7 +501,7 @@ fun CameraCaptureScreen(
                                     override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                                         scope.launch {
                                             try {
-                                                val stamped = withContext(Dispatchers.Default) {
+                                                val result = withContext(Dispatchers.Default) {
                                                     WatermarkRenderer.decodeAndStamp(
                                                         context = context,
                                                         rawFile = tempFile,
@@ -468,10 +509,11 @@ fun CameraCaptureScreen(
                                                         location = location,
                                                         config = watermarkConfig,
                                                         squareCrop = true,
-                                                        includeTime = modeRequiresTime
+                                                        includeTime = modeRequiresTime,
+                                                        deviceTiltDegrees = bitmapTiltDegrees
                                                     )
                                                 }
-                                                onPhotoCaptured(stamped, activePresetDateTime)
+                                                onPhotoCaptured(result.stamped, result.original, activePresetDateTime)
                                             } catch (e: Exception) {
                                                 Toast.makeText(
                                                     context,
@@ -551,4 +593,18 @@ private fun CameraUtilityButton(
             overflow = TextOverflow.Ellipsis
         )
     }
+}
+
+private fun snapTiltDegrees(rawOrientation: Int, currentSnapped: Int): Int {
+    if (rawOrientation == OrientationEventListener.ORIENTATION_UNKNOWN) {
+        return currentSnapped
+    }
+    val cardinals = intArrayOf(0, 90, 180, 270)
+    for (cardinal in cardinals) {
+        val diff = kotlin.math.abs(((rawOrientation - cardinal + 540) % 360) - 180)
+        if (diff <= 30) {
+            return cardinal
+        }
+    }
+    return currentSnapped
 }

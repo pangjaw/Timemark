@@ -256,11 +256,11 @@ private fun TimemarkAppRoot() {
                     ).show()
                 }
             },
-            onPhotoCaptured = { stampedBitmap, presetDateTime ->
+            onPhotoCaptured = { stampedBitmap, originalBitmap, presetDateTime ->
                 when (mode) {
                     is CameraMode.Scheduled -> {
                         val savedPhoto = withContext(Dispatchers.IO) {
-                            storageManager.saveScheduledPhoto(
+                            val saved = storageManager.saveScheduledPhoto(
                                 bitmap = stampedBitmap,
                                 workDateIso = session.workDateIso,
                                 row = mode.row,
@@ -268,8 +268,15 @@ private fun TimemarkAppRoot() {
                                 presetDateTime = presetDateTime,
                                 location = session.location
                             )
+                            storageManager.saveOriginalPhoto(
+                                bitmap = originalBitmap,
+                                presetDateTime = presetDateTime,
+                                location = session.location
+                            )
+                            saved
                         }
                         stampedBitmap.recycle()
+                        originalBitmap.recycle()
                         val updatedPhotos = mode.row.photos.toMutableMap().apply {
                             put(mode.activeSlot.name, savedPhoto)
                         }
@@ -281,7 +288,7 @@ private fun TimemarkAppRoot() {
                         val msg = if (updatedRow.capturedCount() == total) {
                             "$total/$total foto lengkap untuk ${updatedRow.labelName}!"
                         } else {
-                            "Foto ${mode.activeSlot.label} tersimpan. Pilih kolom berikutnya."
+                            "Foto ${mode.activeSlot.label} (+ Asli) tersimpan. Pilih kolom berikutnya."
                         }
                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                         activeCamera = null
@@ -290,7 +297,7 @@ private fun TimemarkAppRoot() {
                         val existingList = mode.row.allInspectionPhotos()
                         val replaceTarget = mode.photoIndex?.let { existingList.getOrNull(it) }
                         val savedPhoto = withContext(Dispatchers.IO) {
-                            storageManager.saveInspectionPhoto(
+                            val saved = storageManager.saveInspectionPhoto(
                                 bitmap = stampedBitmap,
                                 workDateIso = session.workDateIso,
                                 row = mode.row,
@@ -298,8 +305,15 @@ private fun TimemarkAppRoot() {
                                 presetDateTime = presetDateTime,
                                 location = session.location
                             )
+                            storageManager.saveOriginalPhoto(
+                                bitmap = originalBitmap,
+                                presetDateTime = presetDateTime,
+                                location = session.location
+                            )
+                            saved
                         }
                         stampedBitmap.recycle()
+                        originalBitmap.recycle()
                         val updatedList = existingList.toMutableList().apply {
                             val idx = mode.photoIndex
                             if (idx != null && idx in indices) {
@@ -377,16 +391,22 @@ private fun TimemarkAppRoot() {
                         },
                         onEditBrand = { showBrandDialog = true },
                         onDeleteActiveSlot = {},
-                        onPhotoCaptured = { stampedBitmap, presetDateTime ->
+                        onPhotoCaptured = { stampedBitmap, originalBitmap, presetDateTime ->
                             withContext(Dispatchers.IO) {
                                 storageManager.saveManualPhoto(
                                     bitmap = stampedBitmap,
                                     presetDateTime = presetDateTime,
                                     location = session.location
                                 )
+                                storageManager.saveOriginalPhoto(
+                                    bitmap = originalBitmap,
+                                    presetDateTime = presetDateTime,
+                                    location = session.location
+                                )
                             }
                             stampedBitmap.recycle()
-                            Toast.makeText(context, "Foto tersimpan ke Galeri", Toast.LENGTH_SHORT).show()
+                            originalBitmap.recycle()
+                            Toast.makeText(context, "Foto Timemark & Asli tersimpan ke Galeri", Toast.LENGTH_SHORT).show()
                         },
                         modifier = Modifier.padding(innerPadding)
                     )
@@ -424,8 +444,12 @@ private fun TimemarkAppRoot() {
                     },
                     onClearAllRows = {
                         session.rows.forEach { row ->
-                            row.photos.values.forEach { storageManager.deleteCapturedPhoto(it) }
-                            row.allInspectionPhotos().forEach { storageManager.deleteCapturedPhoto(it) }
+                            row.photos.values.forEach {
+                                storageManager.deleteCapturedPhoto(it, deleteFromGallery = false)
+                            }
+                            row.allInspectionPhotos().forEach {
+                                storageManager.deleteCapturedPhoto(it, deleteFromGallery = false)
+                            }
                         }
                         updateSession(session.copy(rows = emptyList()))
                     },
@@ -448,12 +472,16 @@ private fun TimemarkAppRoot() {
                     },
                     onEditRow = { row -> editingRow = row },
                     onDeleteRowDirect = { target ->
-                        target.photos.values.forEach { storageManager.deleteCapturedPhoto(it) }
-                        target.allInspectionPhotos().forEach { storageManager.deleteCapturedPhoto(it) }
+                        target.photos.values.forEach {
+                            storageManager.deleteCapturedPhoto(it, deleteFromGallery = false)
+                        }
+                        target.allInspectionPhotos().forEach {
+                            storageManager.deleteCapturedPhoto(it, deleteFromGallery = false)
+                        }
                         val remaining = session.rows.filterNot { it.rowId == target.rowId }
                         val chained = ScheduleCalculator.rechainRows(remaining, session.globalStartMinuteOfDay)
                         updateSession(session.copy(rows = chained))
-                        Toast.makeText(context, "Baris ${target.labelName} dihapus", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Baris ${target.labelName} dihapus (foto galeri tetap aman)", Toast.LENGTH_SHORT).show()
                     },
                     onToggleInspection = { row, enabled ->
                         val newRows = session.rows.map {

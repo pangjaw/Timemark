@@ -1,19 +1,23 @@
 package com.sintelis.timemark.ui
 
 import android.graphics.BitmapFactory
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,18 +51,24 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import com.sintelis.timemark.data.rememberAsyncBitmap
 import com.sintelis.timemark.domain.CapturedSlotPhoto
 import com.sintelis.timemark.domain.PhotoSlot
@@ -230,28 +240,38 @@ fun ScheduleGridScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(session.rows, key = { it.rowId }) { row ->
-                    ScheduleRowCard(
-                        workDateIso = session.workDateIso,
-                        row = row,
-                        onClickRow = {
-                            val targetSlot = ScheduleCalculator.firstEmptySlot(row)
-                            onOpenRowCamera(row, targetSlot)
-                        },
-                        onClickCell = { slot ->
-                            if (row.photoFor(slot) != null) {
-                                onOpenCellPreview(row, slot)
-                            } else {
-                                onOpenRowCamera(row, slot)
-                            }
-                        },
-                        onDeleteCell = { slot -> onDeleteSlotDirect(row, slot) },
-                        onEditRow = { onEditRow(row) },
-                        onDeleteRow = { onDeleteRowDirect(row) },
-                        onToggleInspection = { enabled -> onToggleInspection(row, enabled) },
-                        onAddInspectionPhoto = { onAddInspectionPhoto(row) },
-                        onOpenInspectionPreview = { idx -> onOpenInspectionPreview(row, idx) },
-                        onDeleteInspectionPhoto = { idx -> onDeleteInspectionPhoto(row, idx) }
-                    )
+                    SwipeToRevealDeleteRow(
+                        rowId = row.rowId,
+                        onDelete = { onDeleteRowDirect(row) }
+                    ) { isSwipedOpen, closeSwipe ->
+                        ScheduleRowCard(
+                            workDateIso = session.workDateIso,
+                            row = row,
+                            onClickRow = {
+                                if (isSwipedOpen()) {
+                                    closeSwipe()
+                                } else {
+                                    val targetSlot = ScheduleCalculator.firstEmptySlot(row)
+                                    onOpenRowCamera(row, targetSlot)
+                                }
+                            },
+                            onClickCell = { slot ->
+                                if (isSwipedOpen()) {
+                                    closeSwipe()
+                                } else if (row.photoFor(slot) != null) {
+                                    onOpenCellPreview(row, slot)
+                                } else {
+                                    onOpenRowCamera(row, slot)
+                                }
+                            },
+                            onDeleteCell = { slot -> onDeleteSlotDirect(row, slot) },
+                            onEditRow = { onEditRow(row) },
+                            onToggleInspection = { enabled -> onToggleInspection(row, enabled) },
+                            onAddInspectionPhoto = { onAddInspectionPhoto(row) },
+                            onOpenInspectionPreview = { idx -> onOpenInspectionPreview(row, idx) },
+                            onDeleteInspectionPhoto = { idx -> onDeleteInspectionPhoto(row, idx) }
+                        )
+                    }
                 }
                 item {
                     Column(
@@ -301,6 +321,82 @@ fun ScheduleGridScreen(
 }
 
 @Composable
+private fun SwipeToRevealDeleteRow(
+    rowId: String,
+    onDelete: () -> Unit,
+    content: @Composable (isSwipedOpen: () -> Boolean, closeSwipe: () -> Unit) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val maxRevealPx = with(LocalDensity.current) { 84.dp.toPx() }
+    val offsetX = remember(rowId) { Animatable(0f) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+    ) {
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(TimemarkRed),
+            contentAlignment = Alignment.CenterEnd
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(84.dp)
+                    .fillMaxHeight()
+                    .clickable {
+                        scope.launch { offsetX.snapTo(0f) }
+                        onDelete()
+                    },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Delete,
+                    contentDescription = "Hapus Baris",
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Hapus",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .pointerInput(rowId, maxRevealPx) {
+                    detectHorizontalDragGestures(
+                        onHorizontalDrag = { _, dragAmount ->
+                            val next = (offsetX.value + dragAmount).coerceIn(-maxRevealPx, 0f)
+                            scope.launch { offsetX.snapTo(next) }
+                        },
+                        onDragEnd = {
+                            val target = if (offsetX.value < -maxRevealPx * 0.4f) -maxRevealPx else 0f
+                            scope.launch { offsetX.animateTo(target) }
+                        },
+                        onDragCancel = {
+                            val target = if (offsetX.value < -maxRevealPx * 0.4f) -maxRevealPx else 0f
+                            scope.launch { offsetX.animateTo(target) }
+                        }
+                    )
+                }
+        ) {
+            content(
+                { offsetX.value < -4f },
+                { scope.launch { offsetX.animateTo(0f) } }
+            )
+        }
+    }
+}
+
+@Composable
 private fun ScheduleRowCard(
     workDateIso: String,
     row: ScheduleRow,
@@ -308,7 +404,6 @@ private fun ScheduleRowCard(
     onClickCell: (PhotoSlot) -> Unit,
     onDeleteCell: (PhotoSlot) -> Unit,
     onEditRow: () -> Unit,
-    onDeleteRow: () -> Unit,
     onToggleInspection: (Boolean) -> Unit,
     onAddInspectionPhoto: () -> Unit,
     onOpenInspectionPreview: (Int) -> Unit,
@@ -387,17 +482,6 @@ private fun ScheduleRowCard(
                         imageVector = Icons.Filled.Edit,
                         contentDescription = "Edit Baris",
                         tint = Color(0xFF94A3B8),
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-                IconButton(
-                    onClick = onDeleteRow,
-                    modifier = Modifier.size(30.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Delete,
-                        contentDescription = "Hapus Baris",
-                        tint = TimemarkRed,
                         modifier = Modifier.size(16.dp)
                     )
                 }
