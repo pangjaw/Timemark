@@ -3,6 +3,7 @@ package com.sintelis.timemark.data
 import android.content.Context
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
+import com.sintelis.timemark.domain.ScheduleCalculator
 import com.sintelis.timemark.domain.SessionState
 import java.io.File
 import java.time.LocalDate
@@ -51,9 +52,15 @@ class SessionStore(context: Context) {
         }
         val safeLocation = loaded.location ?: com.sintelis.timemark.domain.LocationState()
         val today = LocalDate.now().toString()
+        // Hari baru (atau sesi lama tanpa penanda): tanggal & jam mulai ikut HP / 06:00.
+        // Foto yang sudah ada tidak di-stamp ulang (hanya jadwal yang dihitung ulang).
+        val newDay = loaded.lastOpenedIso != today
+        val startMin = if (newDay) ScheduleCalculator.WORK_START_MINUTE else loaded.globalStartMinuteOfDay
         return loaded.copy(
-            workDateIso = loaded.workDateIso ?: today,
-            rows = safeRows,
+            workDateIso = if (newDay) today else (loaded.workDateIso ?: today),
+            globalStartMinuteOfDay = startMin,
+            lastOpenedIso = today,
+            rows = if (newDay) ScheduleCalculator.rechainRows(safeRows, startMin) else safeRows,
             location = safeLocation.copy(
                 addressLine1 = safeLocation.addressLine1 ?: "Area Stasiun / Jalur KA",
                 addressLine2 = safeLocation.addressLine2 ?: "UPT Resor Sintelis 1.21 Bogor"
@@ -86,9 +93,10 @@ class SessionStore(context: Context) {
         val today = LocalDate.now().toString()
         return SessionState(
             workDateIso = today,
-            globalStartMinuteOfDay = 8 * 60,
+            globalStartMinuteOfDay = 6 * 60,
             manualDateIso = today,
-            manualMinuteOfDay = 8 * 60
+            manualMinuteOfDay = 8 * 60,
+            lastOpenedIso = today
         )
     }
 }

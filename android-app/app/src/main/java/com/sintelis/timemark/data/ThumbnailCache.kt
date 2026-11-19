@@ -58,7 +58,9 @@ object ThumbnailCache {
 
 @Composable
 fun rememberAsyncBitmap(path: String?, maxDimensionPx: Int = 220): ImageBitmap? {
-    val state by produceState<ImageBitmap?>(initialValue = null, path, maxDimensionPx) {
+    // lastModified ikut jadi key: file yang ditimpa (stamp ulang) langsung dimuat ulang.
+    val modified = path?.let { File(it).lastModified() }
+    val state by produceState<ImageBitmap?>(initialValue = null, path, maxDimensionPx, modified) {
         value = if (path != null) ThumbnailCache.load(path, maxDimensionPx) else null
     }
     return state

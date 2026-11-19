@@ -167,12 +167,8 @@ fun ScheduleGridScreen(
                         )
                     }
                     if (session.rows.isNotEmpty()) {
-                        IconButton(onClick = onClearAllRows) {
-                            Icon(
-                                imageVector = Icons.Filled.DeleteSweep,
-                                contentDescription = "Reset Baris",
-                                tint = Color(0xFF94A3B8)
-                            )
+                        TextButton(onClick = onClearAllRows) {
+                            Text("Reset Baris", color = Color(0xFF94A3B8), fontSize = 12.sp)
                         }
                     }
                 }

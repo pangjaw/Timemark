@@ -125,5 +125,7 @@ data class SessionState(
     val manualDateIso: String = workDateIso,
     val manualMinuteOfDay: Int = 8 * 60,
     val manualFollowRealtime: Boolean = false,
-    val watermarkSchemaVersion: Int = 2
+    val watermarkSchemaVersion: Int = 2,
+    /** Tanggal HP saat sesi terakhir dibuka; beda hari = tanggal sesi ikut tanggal HP. */
+    val lastOpenedIso: String? = null
 )

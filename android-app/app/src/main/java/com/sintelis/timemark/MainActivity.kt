@@ -479,14 +479,7 @@ private fun TimemarkAppRoot() {
                         }
                     },
                     onClearAllRows = {
-                        session.rows.forEach { row ->
-                            row.photos.values.forEach {
-                                storageManager.deleteCapturedPhoto(it, deleteFromGallery = false)
-                            }
-                            row.allInspectionPhotos().forEach {
-                                storageManager.deleteCapturedPhoto(it, deleteFromGallery = false)
-                            }
-                        }
+                        // Reset Baris: hanya kosongkan daftar, semua foto tetap tersimpan.
                         updateSession(session.copy(rows = emptyList()))
                     },
                     onOpenRowCamera = { row, slot ->
@@ -508,15 +501,11 @@ private fun TimemarkAppRoot() {
                     },
                     onEditRow = { row -> editingRow = row },
                     onDeleteRowDirect = { target ->
-                        target.photos.values.forEach {
-                            storageManager.deleteCapturedPhoto(it, deleteFromGallery = false)
-                        }
-                        target.allInspectionPhotos().forEach {
-                            storageManager.deleteCapturedPhoto(it, deleteFromGallery = false)
-                        }
+                        target.photos.values.forEach { storageManager.deleteCapturedPhoto(it) }
+                        target.allInspectionPhotos().forEach { storageManager.deleteCapturedPhoto(it) }
                         val remaining = session.rows.filterNot { it.rowId == target.rowId }
                         commitRows(remaining)
-                        Toast.makeText(context, "Baris ${target.labelName} dihapus (foto galeri tetap aman)", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Baris ${target.labelName} & fotonya dihapus", Toast.LENGTH_SHORT).show()
                     },
                     onToggleInspection = { row, enabled ->
                         val newRows = session.rows.map {

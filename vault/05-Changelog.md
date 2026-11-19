@@ -4,6 +4,26 @@
 
 ---
 
+## 2026-11-19 — Stamp ulang, hapus baris, Reset Baris, tanggal ikut HP (selesai)
+
+**Gejala:** thumbnail baris tidak berganti setelah stamp ulang; foto jam lama tetap di galeri; geser-hapus baris tidak menghapus foto/folder; tanggal/jam mulai sesi tidak ikut hari baru.
+
+**Akar masalah:** `rememberAsyncBitmap` hanya di-key `path` (file ditimpa di path sama); stamp ulang publish entri MediaStore baru saat hapus lama gagal; `onDeleteRowDirect` memakai `deleteFromGallery = false`; `SessionStore.load` tidak cek pergantian hari.
+
+**Solusi:**
+- Stamp ulang otomatis aktif lagi (keputusan User, hanya foto baru): `CapturedSlotPhoto.originalUri`, `WatermarkRenderer.stampExisting`, `PhotoStorageManager.restampPhotosForSchedule`, `MainActivity.commitRows`. Slot berfoto menampilkan jam tercetak (`exifTimeHHmm`).
+- `ThumbnailCache`: key ikut `lastModified` sehingga thumbnail langsung berganti.
+- `restampOne`: timpa file internal + entri galeri (`openOutputStream(uri, "wt")`); fallback hapus + publish.
+- Geser-hapus baris: hapus foto Timemark, Asli, periksa dari galeri + folder kosong (`deleteIfEmpty`).
+- Tombol sampah diganti teks **"Reset Baris"**: hanya kosongkan daftar, foto tetap.
+- `SessionState.lastOpenedIso`: hari baru → tanggal sesi = tanggal HP, mulai 06:00, jadwal dihitung ulang tanpa stamp ulang foto. Ubah manual tetap bisa.
+
+**File:** `MainActivity.kt`, `PhotoStorageManager.kt`, `ThumbnailCache.kt`, `SessionStore.kt`, `AssetModels.kt`, `ScheduleCalculator.kt`, `WatermarkRenderer.kt`, `ScheduleGridScreen.kt`.
+
+**Verifikasi:** `assembleDebug testDebugUnitTest` sukses (12/12); uji HP oleh User: folder terhapus sesuai baris, aplikasi sesuai.
+
+---
+
 ## 2026-11-19 — Aturan jam sesi foto (Tahap C: selesai)
 
 **Solusi:**

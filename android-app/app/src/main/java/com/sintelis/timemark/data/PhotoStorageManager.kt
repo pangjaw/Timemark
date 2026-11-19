@@ -200,8 +200,32 @@ class PhotoStorageManager(private val context: Context) {
         return try {
             val stamped = WatermarkRenderer.stampExisting(context, bitmap, presetDateTime, location, config)
             try {
-                saveScheduledPhoto(stamped, workDateIso, row, slot, presetDateTime, location)
-                    .copy(originalUri = photo.originalUri)
+                // Timpa file yang sama (internal + galeri) agar tidak ada foto dobel.
+                val internalFile = File(photo.localPath)
+                internalFile.parentFile?.mkdirs()
+                writeJpegWithExif(stamped, internalFile, presetDateTime, location)
+                val overwritten = photo.mediaStoreUri?.let { uriStr ->
+                    runCatching {
+                        context.contentResolver.openOutputStream(Uri.parse(uriStr), "wt")?.use { out ->
+                            internalFile.inputStream().use { it.copyTo(out) }
+                        } != null
+                    }.getOrDefault(false)
+                } == true
+                val mediaUri = if (overwritten) {
+                    photo.mediaStoreUri
+                } else {
+                    photo.mediaStoreUri?.let { runCatching { context.contentResolver.delete(Uri.parse(it), null, null) } }
+                    publishToMediaStore(
+                        internalFile,
+                        "Pictures/Timemark/$workDateIso/${buildRowFolderName(row)}",
+                        slot.fileName
+                    )?.toString()
+                }
+                photo.copy(
+                    mediaStoreUri = mediaUri,
+                    capturedAtTimestamp = ScheduleCalculator.formatExifTimestamp(presetDateTime),
+                    stampedLocationText = location.formattedCoordinates()
+                )
             } finally {
                 stamped.recycle()
             }
@@ -226,13 +250,35 @@ class PhotoStorageManager(private val context: Context) {
             if (file.exists()) {
                 file.delete()
             }
+            if (deleteFromGallery) deleteIfEmpty(file.parentFile)
         }
         if (deleteFromGallery) {
-            photo.mediaStoreUri?.let { uriStr ->
+            listOfNotNull(photo.mediaStoreUri, photo.originalUri).forEach { uriStr ->
+                val galleryDir = galleryDirOf(uriStr)
                 runCatching {
                     context.contentResolver.delete(Uri.parse(uriStr), null, null)
                 }
+                deleteIfEmpty(galleryDir)
             }
+        }
+    }
+
+    /** Folder fisik foto galeri (untuk dibersihkan bila kosong). */
+    private fun galleryDirOf(uriStr: String): File? = runCatching {
+        context.contentResolver.query(
+            Uri.parse(uriStr),
+            arrayOf(MediaStore.Images.Media.DATA),
+            null, null, null
+        )?.use { c -> if (c.moveToFirst()) c.getString(0)?.let { File(it).parentFile } else null }
+    }.getOrNull()
+
+    /** Hapus folder kosong naik sampai folder tanggal (berhenti di "Timemark"/"photos"). */
+    private fun deleteIfEmpty(dir: File?) {
+        var d = dir
+        while (d != null && d.name != "Timemark" && d.name != "photos" && d.name != "Asli") {
+            val empty = d.listFiles()?.isEmpty() == true
+            if (!empty || !runCatching { d.delete() }.getOrDefault(false)) return
+            d = d.parentFile
         }
     }
 
