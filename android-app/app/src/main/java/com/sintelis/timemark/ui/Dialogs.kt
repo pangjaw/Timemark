@@ -65,13 +65,13 @@ fun AddRowDialog(
     assets: List<AssetSpec>,
     nextRowNumber: Int,
     onDismiss: () -> Unit,
-    onConfirm: (asset: AssetSpec, labelPrefix: String, coreCount: Int, rowCount: Int) -> Unit
+    onConfirm: (asset: AssetSpec, labelPrefix: String, rowCount: Int) -> Unit,
+    existingRowsOf: (assetId: Int) -> Int = { 0 }
 ) {
     var search by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("Semua") }
     var selectedAsset by remember { mutableStateOf(assets.firstOrNull()) }
     var labelInput by remember { mutableStateOf("") }
-    var coreText by remember { mutableStateOf("12") }
     var batchCountText by remember { mutableStateOf("1") }
 
     val categories = listOf("Semua", "Sinyal", "Telekomunikasi")
@@ -116,10 +116,10 @@ fun AddRowDialog(
                 ) {
                     items(filtered, key = { it.id }) { spec ->
                         val isSelected = selectedAsset?.id == spec.id
-                        val durationLabel = if (spec.isPerCore) {
-                            "${spec.waktu_menit} mnt/core"
+                        val durationLabel = if (ScheduleCalculator.isDurationSplit(spec.id)) {
+                            "${spec.waktu_menit} mnt total"
                         } else {
-                            "${spec.waktu_menit} mnt"
+                            "${spec.waktu_menit} mnt/baris"
                         }
                         Row(
                             modifier = Modifier
@@ -176,50 +176,47 @@ fun AddRowDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (selectedAsset?.isPerCore == true) {
-                        OutlinedTextField(
-                            value = coreText,
-                            onValueChange = { coreText = it.filter(Char::isDigit).take(3) },
-                            label = { Text("Jumlah Core") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    OutlinedTextField(
-                        value = batchCountText,
-                        onValueChange = { batchCountText = it.filter(Char::isDigit).take(2) },
-                        label = { Text("Jumlah Baris") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                OutlinedTextField(
+                    value = batchCountText,
+                    onValueChange = { batchCountText = it.filter(Char::isDigit).take(3) },
+                    label = { Text("Jumlah Baris") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
 
                 selectedAsset?.let { spec ->
-                    val cores = coreText.toIntOrNull()?.coerceAtLeast(1) ?: 1
-                    val dur = ScheduleCalculator.effectiveDurationMinutes(spec, cores)
-                    val count = batchCountText.toIntOrNull()?.coerceIn(1, 30) ?: 1
+                    val count = batchCountText.toIntOrNull() ?: 0
+                    val existing = existingRowsOf(spec.id)
+                    val maxNew = (ScheduleCalculator.maxRowsFor(spec) - existing).coerceAtMost(100)
+                    val text = when {
+                        count < 1 -> "Isi jumlah baris terlebih dahulu"
+                        count > maxNew -> "Maksimal $maxNew baris untuk aset ini"
+                        ScheduleCalculator.isDurationSplit(spec.id) -> {
+                            val total = existing + count
+                            "${spec.waktu_menit} mnt ÷ $total baris ≈ ${spec.waktu_menit / total} mnt/baris" +
+                                if (existing > 0) " (termasuk $existing baris lama)" else ""
+                        }
+                        else -> "Durasi per baris: ${spec.waktu_menit} mnt · $count baris"
+                    }
                     Text(
-                        text = "Durasi per baris: $dur menit · Total dibuat: $count baris",
+                        text = text,
                         fontSize = 12.sp,
-                        color = TimemarkGold
+                        color = if (count in 1..maxNew) TimemarkGold else TimemarkRed
                     )
                 }
             }
         },
         confirmButton = {
+            val count = batchCountText.toIntOrNull() ?: 0
+            val maxNew = selectedAsset?.let {
+                (ScheduleCalculator.maxRowsFor(it) - existingRowsOf(it.id)).coerceAtMost(100)
+            } ?: 0
             Button(
-                enabled = selectedAsset != null,
+                enabled = selectedAsset != null && count in 1..maxNew,
                 onClick = {
                     val asset = selectedAsset ?: return@Button
-                    val cores = coreText.toIntOrNull()?.coerceAtLeast(1) ?: 1
-                    val count = batchCountText.toIntOrNull()?.coerceIn(1, 30) ?: 1
-                    onConfirm(asset, labelInput.trim(), cores, count)
+                    onConfirm(asset, labelInput.trim(), count)
                 }
             ) {
                 Text("Tambah")

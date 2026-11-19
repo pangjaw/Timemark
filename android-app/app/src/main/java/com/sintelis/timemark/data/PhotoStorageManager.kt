@@ -3,6 +3,7 @@ package com.sintelis.timemark.data
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -15,6 +16,8 @@ import com.sintelis.timemark.domain.PhotoSlot
 import com.sintelis.timemark.domain.ScheduleCalculator
 import com.sintelis.timemark.domain.ScheduleRow
 import com.sintelis.timemark.domain.SessionState
+import com.sintelis.timemark.domain.WatermarkConfig
+import com.sintelis.timemark.camera.WatermarkRenderer
 import java.io.File
 import java.io.FileOutputStream
 import java.time.LocalDateTime
@@ -148,6 +151,74 @@ class PhotoStorageManager(private val context: Context) {
             (System.currentTimeMillis() % 1000).toInt()
         )
     }
+
+    /**
+     * Menyesuaikan ulang watermark foto yang sudah diambil bila jam jadwalnya berubah.
+     * Hanya foto yang punya [CapturedSlotPhoto.originalUri] yang bisa diproses.
+     * @return baris terbaru + jumlah foto yang berhasil di-stamp ulang.
+     */
+    fun restampPhotosForSchedule(
+        workDateIso: String,
+        rows: List<ScheduleRow>,
+        location: LocationState,
+        config: WatermarkConfig
+    ): Pair<List<ScheduleRow>, Int> {
+        var count = 0
+        val updated = rows.map { row ->
+            val photos = row.photos.toMutableMap()
+            var changed = false
+            PhotoSlot.ordered().forEach { slot ->
+                val photo = photos[slot.name] ?: return@forEach
+                val preset = ScheduleCalculator.slotDateTime(workDateIso, row, slot)
+                if (photo.capturedAtTimestamp == ScheduleCalculator.formatExifTimestamp(preset)) {
+                    return@forEach
+                }
+                val originalUri = photo.originalUri ?: return@forEach
+                val restamped = runCatching {
+                    restampOne(workDateIso, row, slot, photo, originalUri, preset, location, config)
+                }.getOrNull() ?: return@forEach
+                photos[slot.name] = restamped
+                changed = true
+                count++
+            }
+            if (changed) row.copy(photos = photos) else row
+        }
+        return updated to count
+    }
+
+    private fun restampOne(
+        workDateIso: String,
+        row: ScheduleRow,
+        slot: PhotoSlot,
+        photo: CapturedSlotPhoto,
+        originalUri: String,
+        presetDateTime: LocalDateTime,
+        location: LocationState,
+        config: WatermarkConfig
+    ): CapturedSlotPhoto? {
+        val bitmap = readBitmap(originalUri) ?: return null
+        return try {
+            val stamped = WatermarkRenderer.stampExisting(context, bitmap, presetDateTime, location, config)
+            try {
+                saveScheduledPhoto(stamped, workDateIso, row, slot, presetDateTime, location)
+                    .copy(originalUri = photo.originalUri)
+            } finally {
+                stamped.recycle()
+            }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun readBitmap(uriString: String): Bitmap? = runCatching {
+        val uri = Uri.parse(uriString)
+        val stream = if (uri.scheme == "content") {
+            context.contentResolver.openInputStream(uri)
+        } else {
+            File(uri.path ?: uriString).inputStream()
+        }
+        stream?.use { BitmapFactory.decodeStream(it) }
+    }.getOrNull()
 
     fun deleteCapturedPhoto(photo: CapturedSlotPhoto, deleteFromGallery: Boolean = true) {
         runCatching {

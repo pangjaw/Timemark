@@ -39,7 +39,9 @@ data class CapturedSlotPhoto(
     val localPath: String,
     val mediaStoreUri: String? = null,
     val capturedAtTimestamp: String,
-    val stampedLocationText: String
+    val stampedLocationText: String,
+    /** URI berkas asli tanpa watermark (untuk stamp ulang). Null = foto lama/tidak tertaut. */
+    val originalUri: String? = null
 )
 
 data class ScheduleRow(
@@ -53,13 +55,18 @@ data class ScheduleRow(
     val coreCount: Int = 1,
     val labelName: String,
     val startMinuteOfDay: Int,
+    /** Durasi final hasil rechainRows (pembagian grup + potong 24:00). 0 = sesi lama, pakai rumus lama. */
+    val durationMinutes: Int = 0,
     val startTimeLocked: Boolean = false,
     val includeInspection: Boolean = false,
     val photos: Map<String, CapturedSlotPhoto> = emptyMap(),
     val inspectionPhotos: List<CapturedSlotPhoto> = emptyList()
 ) {
-    fun effectiveDurationMinutes(): Int =
-        if (isPerCore) (coreCount.coerceAtLeast(1) * baseMinutes) else baseMinutes
+    fun effectiveDurationMinutes(): Int = when {
+        durationMinutes > 0 -> durationMinutes
+        isPerCore -> coreCount.coerceAtLeast(1) * baseMinutes
+        else -> baseMinutes
+    }
 
     fun activeSlots(): List<PhotoSlot> = PhotoSlot.ordered()
 
@@ -111,7 +118,7 @@ data class WatermarkConfig(
 
 data class SessionState(
     val workDateIso: String,
-    val globalStartMinuteOfDay: Int = 8 * 60,
+    val globalStartMinuteOfDay: Int = 6 * 60,
     val rows: List<ScheduleRow> = emptyList(),
     val location: LocationState = LocationState(),
     val watermarkConfig: WatermarkConfig = WatermarkConfig(),

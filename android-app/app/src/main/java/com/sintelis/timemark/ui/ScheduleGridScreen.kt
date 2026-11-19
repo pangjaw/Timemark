@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -48,6 +49,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -234,7 +236,15 @@ fun ScheduleGridScreen(
                 }
             }
         } else {
+            val listState = rememberLazyListState()
+            // Scroll ke baris terbaru hanya saat jumlah baris bertambah (bukan saat buka sesi/hapus).
+            var lastCount by remember { mutableStateOf(session.rows.size) }
+            LaunchedEffect(session.rows.size) {
+                if (session.rows.size > lastCount) listState.animateScrollToItem(session.rows.size - 1)
+                lastCount = session.rows.size
+            }
             LazyColumn(
+                state = listState,
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize()
@@ -418,7 +428,8 @@ private fun ScheduleRowCard(
     val subtitle = if (row.isPerCore) {
         "${row.assetName} (${row.coreCount} core × ${row.baseMinutes}m) · $durMinutes mnt"
     } else {
-        "${row.assetName} · $durMinutes mnt"
+        "${row.assetName} · $durMinutes mnt" +
+            if (ScheduleCalculator.endMinuteOfDay(row) >= ScheduleCalculator.DAY_END_MINUTE) " · dipotong 23:59" else ""
     }
 
     Column(
@@ -495,9 +506,10 @@ private fun ScheduleRowCard(
         ) {
             activeSlots.forEach { slot ->
                 val photo = row.photoFor(slot)
-                val slotTime = ScheduleCalculator.formatTimeHHmm(
-                    ScheduleCalculator.slotDateTime(workDateIso, row, slot)
-                )
+                val slotTime = photo?.let { ScheduleCalculator.exifTimeHHmm(it.capturedAtTimestamp) }
+                    ?: ScheduleCalculator.formatTimeHHmm(
+                        ScheduleCalculator.slotDateTime(workDateIso, row, slot)
+                    )
                 val isNextTarget = !allDone && photo == null && slot == firstEmpty
 
                 SlotCell(

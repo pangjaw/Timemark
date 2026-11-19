@@ -97,6 +97,35 @@ object WatermarkRenderer {
         return StampedPhotoResult(stamped = mutable, original = orientedOriginal)
     }
 
+    /**
+     * Menempelkan ulang watermark pada bitmap yang sudah tegak & ter-crop 1:1
+     * (berkas asli hasil capture), tanpa crop/rotasi tambahan.
+     */
+    fun stampExisting(
+        context: Context,
+        source: Bitmap,
+        presetDateTime: LocalDateTime,
+        location: LocationState,
+        config: WatermarkConfig,
+        includeTime: Boolean = true
+    ): Bitmap {
+        val mutable = source.copy(Bitmap.Config.ARGB_8888, true)
+        val regularFace = ResourcesCompat.getFont(context, R.font.roboto_condensed_regular)
+            ?: Typeface.create("sans-serif-condensed", Typeface.NORMAL)
+        val boldFace = ResourcesCompat.getFont(context, R.font.roboto_condensed_bold)
+            ?: Typeface.create("sans-serif-condensed", Typeface.BOLD)
+        drawOverlay(
+            bitmap = mutable,
+            presetDateTime = presetDateTime,
+            location = location,
+            config = config,
+            regularFace = regularFace,
+            boldFace = boldFace,
+            includeTime = includeTime
+        )
+        return mutable
+    }
+
     fun drawOverlay(
         bitmap: Bitmap,
         presetDateTime: LocalDateTime,

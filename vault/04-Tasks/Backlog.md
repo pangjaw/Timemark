@@ -19,10 +19,11 @@ updated: 2026-11-12
 - [x] **Navigasi, `BackHandler`, & Pemeriksaan Multi-Foto:** penataan 3 tab (`Foto Langsung` | `Jadwal Baris` | `Pengaturan`), `BackHandler` sistem HP agar kamera kembali ke menu sebelumnya, kamera kembali ke grid setelah foto terjadwal, tombol tambah baris di bawah daftar, serta opsi *toggle* & galeri multi-foto **Pemeriksaan** (`pemeriksaan_N.jpg`, tanpa jam)
 - [x] **Perbaikan *Crash* & Optimasi Performa:** normalisasi skema JSON `Gson` (`SessionStore.normalizeLoadedSession`), `ThumbnailCache` (`LruCache` ~16 MB + `Dispatchers.IO` + `RGB_565`), penyimpanan sesi asinkron, filter GPS `< 25 m`, dan `assembleRelease` dengan *debug signing*
 - [x] **Pembaruan UI v3 & `Foto Langsung`:** ubah teks `"Siap Foto"` → `"Ambil Foto"`, tombol hapus baris langsung di sebelah ikon pensil, dan mode kamera tertanam pada tab `Foto Langsung` dengan *tap-to-edit* Tanggal (tanpa jam), GPS/Alamat, serta Brand (`BrandEditDialog`)
-- [x] Verifikasi unit test (`ScheduleCalculatorTest`: 8/8 passed), build `assembleRelease`, instalasi, dan uji *cold start* (`PID: 17147`, tanpa crash) di perangkat Android (`192.168.0.4:38191`)
+- [x] Verifikasi unit test (`ScheduleCalculatorTest`: 8/8 passed), build `assembleRelease`, instalasi, dan uji *cold start* (`PID: 17147`, tanpa crash) di perangkat Android (`192.168.0.4:38191`)- [x] **Aturan Jam Sesi Foto:** durasi total ÷ jumlah baris, Serat Optik 30 mnt/baris, wrap 06:00, grup boleh lewat 18:00, potong 24:00 (tanggal tetap), jumlah baris wajib, auto-scroll baris terbaru — [[03-Decisions/ADR-003-Aturan-Jam-Sesi-Foto]] (12/12 tes)
 
 ## Berikutnya (Next / Uji Lapangan)
 
+- [ ] Uji lapangan aturan jam (skenario di `PROGRESS.md`)
 - [ ] Uji pengambilan foto langsung (`0%`, `50%`, `100%`, `Pemeriksaan`) dan tab `Foto Langsung` (*tap-to-edit* tanggal/GPS/brand), *rollback* saat hapus foto, serta ekspor `.zip` di perangkat Android
 - [ ] Manajemen data dan *cache* aplikasi (ditunda sesuai arahan pengguna)
 - [ ] Penyesuaian tampilan atau penambahan fitur lanjutan (mis. integrasi langsung folder `BTP BD`/`BTP JAK` bila diperlukan)

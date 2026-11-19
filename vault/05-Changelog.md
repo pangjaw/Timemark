@@ -4,6 +4,21 @@
 
 ---
 
+## 2026-11-19 — Aturan jam sesi foto (Tahap C: selesai)
+
+**Solusi:**
+- `ScheduleCalculator`: `splitDuration`, `isDurationSplit`, `maxRowsFor`; `rechainRows` menerapkan wrap 06:00, pengecualian grup lewat 18:00, potong 24:00; `slotDateTime` tidak lagi menggeser tanggal.
+- `ScheduleRow.durationMinutes` menyimpan durasi final; sesi lama (`0`) tetap memakai rumus lama.
+- `SessionState.globalStartMinuteOfDay` default 06:00.
+- JSON Serat Optik (`id 37`) → 30 menit per baris.
+- `AddRowDialog`: jumlah baris wajib, tanpa input core, preview menit/baris; `MainActivity` menomori `#n` lanjutan.
+- `ScheduleGridScreen`: auto-scroll ke baris terbaru, label "dipotong 24:00".
+- Stamp ulang foto lama **dibatalkan** (User).
+
+**Verifikasi:** `gradlew.bat assembleDebug testDebugUnitTest` sukses, 12/12 tes lulus.
+
+**Revisi 2026-11-19:** batas 100% jadi 23:59 (`DAY_END_MINUTE = 1439`, label "dipotong 23:59"); jumlah baris default kembali `1`. 12/12 tes lulus.
+
 ## 2026-11-19 — Aturan jam sesi foto (Tahap A: analisa)
 
 **Permintaan:** Jadwal foto perawatan (PDSE 420 menit, Serat Optik) menghabiskan slot waktu hingga melewati tengah malam, sehingga tanggal watermark bergeser ke hari berikutnya. Aturan yang diinginkan: satu sesi hanya satu tanggal, jam tidak melewati 18:00 kecuali satu grup aset, dan tidak melewati 24:00.

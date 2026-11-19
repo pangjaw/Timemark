@@ -140,6 +140,7 @@ for row in rows:
 
 ## 7. Di Luar Cakupan
 
+- **Stamp ulang foto lama (T6–T9)** — dibatalkan 2026-11-19 atas keputusan User; foto yang sudah ada dibiarkan. Durasi baris yang sudah difoto tetap dihitung ulang di jadwal, tetapi file foto tidak diubah.
 - Migrasi otomatis sesi lama (keputusan User: abaikan).
 - Sesi terpisah per tanggal (keputusan User: satu sesi, jam diulang).
 - Build rilis/signing (dilakukan User manual).

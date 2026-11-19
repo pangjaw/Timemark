@@ -28,27 +28,52 @@ class ScheduleCalculatorTest {
     }
 
     @Test
-    fun `serat optik calculates duration as core count times six minutes`() {
-        val foAsset = AssetSpec(
-            id = 37,
-            nama = "Serat Optik",
-            kategori = "Telekomunikasi",
-            waktu_menit = 6,
-            satuan = "menit/core"
-        )
-        val duration = ScheduleCalculator.effectiveDurationMinutes(foAsset, coreCount = 12)
-        assertEquals(72, duration)
+    fun `split duration floors and gives remainder to last row`() {
+        assertEquals(listOf(11, 11, 11, 12), (0..3).map { ScheduleCalculator.splitDuration(45, 4, it) })
+        assertEquals(listOf(84, 84, 84, 84, 84), (0..4).map { ScheduleCalculator.splitDuration(420, 5, it) })
+    }
 
-        val dt50 = ScheduleCalculator.slotDateTime("2026-11-12", 8 * 60 + 45, duration, PhotoSlot.FIFTY)
-        val dt100 = ScheduleCalculator.slotDateTime("2026-11-12", 8 * 60 + 45, duration, PhotoSlot.HUNDRED)
-        assertEquals("09:21", ScheduleCalculator.formatTimeHHmm(dt50))
-        assertEquals("09:57", ScheduleCalculator.formatTimeHHmm(dt100))
+    private fun row(id: String, assetId: Int, base: Int, locked: Int? = null) = ScheduleRow(
+        id, 0, assetId, "A$assetId", "Sinyal", base, labelName = id,
+        startMinuteOfDay = locked ?: 0, startTimeLocked = locked != null
+    )
+
+    @Test
+    fun `pdse four rows share 420 minutes from 06_00`() {
+        val c = ScheduleCalculator.rechainRows((1..4).map { row("p$it", 5, 420) }, 6 * 60)
+        assertEquals(listOf(360, 465, 570, 675), c.map { it.startMinuteOfDay })
+        assertEquals(780, ScheduleCalculator.endMinuteOfDay(c.last())) // 13:00
+    }
+
+    @Test
+    fun `group may pass 18_00, capped at 24_00, next asset wraps to 06_00 same date`() {
+        // PDSE 2 baris (210 mnt) mulai 17:00, lalu Axle Counter 45 mnt
+        val rows = listOf(row("p1", 5, 420), row("p2", 5, 420), row("ac", 8, 45))
+        val c = ScheduleCalculator.rechainRows(rows, 17 * 60)
+        assertEquals(17 * 60, c[0].startMinuteOfDay)
+        assertEquals(20 * 60 + 30, c[1].startMinuteOfDay)
+        assertEquals(1439, ScheduleCalculator.endMinuteOfDay(c[1]))           // dipotong 23:59
+        assertEquals(6 * 60, c[2].startMinuteOfDay)                          // wrap 06:00
+        val end = ScheduleCalculator.slotDateTime("2026-11-15", c[1], PhotoSlot.HUNDRED)
+        assertEquals("2026-11-15T23:59", end.toString())                     // tanggal tetap
+    }
+
+    @Test
+    fun `next asset starting before 18_00 is not wrapped`() {
+        val c = ScheduleCalculator.rechainRows(listOf(row("a", 8, 45), row("b", 6, 30)), 17 * 60)
+        assertEquals(17 * 60 + 45, c[1].startMinuteOfDay)
+    }
+
+    @Test
+    fun `serat optik is 30 minutes per row`() {
+        val c = ScheduleCalculator.rechainRows((1..4).map { row("s$it", 37, 30) }, 6 * 60)
+        assertEquals(listOf(30, 30, 30, 30), c.map { it.effectiveDurationMinutes() })
     }
 
     @Test
     fun `rechainRows chains sequential rows and respects locked manual rows`() {
         val r1 = ScheduleRow("1", 1, 8, "Axle Counter Siemens", "Sinyal", 45, labelName = "ZP 101A", startMinuteOfDay = 0)
-        val r2 = ScheduleRow("2", 2, 37, "Serat Optik", "Telekomunikasi", 6, isPerCore = true, coreCount = 12, labelName = "OTB 1", startMinuteOfDay = 0)
+        val r2 = ScheduleRow("2", 2, 37, "Serat Optik", "Telekomunikasi", 30, labelName = "OTB 1", startMinuteOfDay = 0)
         val r3Locked = ScheduleRow("3", 3, 18, "Penggerak Wesel Elektrik", "Sinyal", 45, labelName = "W12", startMinuteOfDay = 13 * 60, startTimeLocked = true)
         val r4 = ScheduleRow("4", 4, 14, "Location Case", "Sinyal", 30, labelName = "LC 1", startMinuteOfDay = 0)
 
@@ -89,8 +114,8 @@ class ScheduleCalculatorTest {
         val catalog = Gson().fromJson(jsonFile.readText(Charsets.UTF_8), AssetCatalog::class.java)
         assertEquals(38, catalog.aset.size)
         val seratOptik = catalog.aset.first { it.id == 37 }
-        assertTrue(seratOptik.isPerCore)
-        assertEquals(6, seratOptik.waktu_menit)
+        assertTrue(!seratOptik.isPerCore)
+        assertEquals(30, seratOptik.waktu_menit)
 
         val resorOnly = ScheduleCalculator.filterOperationalAssets(catalog.aset, onlyResor = true)
         assertEquals(13, resorOnly.size)

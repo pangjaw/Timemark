@@ -4,7 +4,7 @@ tags:
   - adr
   - penjadwalan
   - aturan-bisnis
-status: proposed
+status: accepted
 date: 2026-11-19
 ---
 
@@ -52,7 +52,7 @@ Batasan: jumlah baris ≤ total menit aset (minimum 1 menit per baris).
 - Tanggal watermark selalu `SessionState.workDateIso`; tidak pernah bergeser.
 - Baris dengan jam terkunci manual dihormati, tetap dipotong pada 24:00.
 
-### 3. Stamp ulang foto
+### 3. Stamp ulang foto — DIBATALKAN (User, 2026-11-19: foto lama dibiarkan; tidak diimplementasikan)
 
 - `CapturedSlotPhoto` menyimpan `originalMediaUri` dari `Pictures/Timemark/Asli/<tanggal>/`.
 - Bila durasi/jam baris berubah, foto yang sudah ada dirender ulang dari berkas asli (bukan dari foto ber-watermark), menggantikan berkas dan entri MediaStore.

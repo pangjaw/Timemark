@@ -296,9 +296,8 @@
       "pelaksana": 2,
       "pelaksana_lanjutan": 0,
       "kategori": "Telekomunikasi",
-      "waktu_menit": 6,
-      "satuan": "menit/core",
-      "catatan": "Waktu per core adalah 6 menit (Total waktu = Jumlah Core * 6 menit)"
+      "waktu_menit": 30,
+      "catatan": "30 menit per baris (aturan menit/core tidak dipakai)"
     },
     {
       "id": 38,

@@ -120,6 +120,43 @@ private fun TimemarkAppRoot() {
         sessionStore.save(newState)
     }
 
+    /**
+     * Simpan jadwal baru, lalu sesuaikan ulang watermark foto yang sudah ada
+     * (hanya foto yang punya berkas asli tertaut).
+     */
+    fun commitRows(
+        newRows: List<ScheduleRow>,
+        newWorkDateIso: String = session.workDateIso,
+        globalStartMinuteOfDay: Int = session.globalStartMinuteOfDay
+    ) {
+        val chained = ScheduleCalculator.rechainRows(newRows, globalStartMinuteOfDay)
+        val base = session.copy(
+            workDateIso = newWorkDateIso,
+            globalStartMinuteOfDay = globalStartMinuteOfDay,
+            rows = chained
+        )
+        updateSession(base)
+        if (chained.none { it.photos.isNotEmpty() }) return
+        scope.launch {
+            val (updatedRows, count) = withContext(Dispatchers.IO) {
+                storageManager.restampPhotosForSchedule(
+                    workDateIso = newWorkDateIso,
+                    rows = chained,
+                    location = base.location,
+                    config = base.watermarkConfig
+                )
+            }
+            if (count > 0) {
+                updateSession(base.copy(rows = updatedRows))
+                Toast.makeText(
+                    context,
+                    "$count foto disesuaikan ke jam baru",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
     fun refreshLocationFromGps() {
         locationController.startUpdates { lat, lng ->
             val currentLoc = session.location
@@ -268,12 +305,12 @@ private fun TimemarkAppRoot() {
                                 presetDateTime = presetDateTime,
                                 location = session.location
                             )
-                            storageManager.saveOriginalPhoto(
+                            val originalUri = storageManager.saveOriginalPhoto(
                                 bitmap = originalBitmap,
                                 presetDateTime = presetDateTime,
                                 location = session.location
                             )
-                            saved
+                            saved.copy(originalUri = originalUri?.toString())
                         }
                         stampedBitmap.recycle()
                         originalBitmap.recycle()
@@ -414,10 +451,9 @@ private fun TimemarkAppRoot() {
 
                 MainTab.SCHEDULE -> ScheduleGridScreen(
                     session = session,
-                    onPickWorkDate = { dateIso -> updateSession(session.copy(workDateIso = dateIso)) },
+                    onPickWorkDate = { dateIso -> commitRows(session.rows, newWorkDateIso = dateIso) },
                     onPickGlobalStartTime = { startMin ->
-                        val chained = ScheduleCalculator.rechainRows(session.rows, startMin)
-                        updateSession(session.copy(globalStartMinuteOfDay = startMin, rows = chained))
+                        commitRows(session.rows, globalStartMinuteOfDay = startMin)
                     },
                     onOpenAddRow = { showAddRowDialog = true },
                     onExportZip = {
@@ -479,8 +515,7 @@ private fun TimemarkAppRoot() {
                             storageManager.deleteCapturedPhoto(it, deleteFromGallery = false)
                         }
                         val remaining = session.rows.filterNot { it.rowId == target.rowId }
-                        val chained = ScheduleCalculator.rechainRows(remaining, session.globalStartMinuteOfDay)
-                        updateSession(session.copy(rows = chained))
+                        commitRows(remaining)
                         Toast.makeText(context, "Baris ${target.labelName} dihapus (foto galeri tetap aman)", Toast.LENGTH_SHORT).show()
                     },
                     onToggleInspection = { row, enabled ->
@@ -545,13 +580,17 @@ private fun TimemarkAppRoot() {
             assets = visibleAssets,
             nextRowNumber = session.rows.size + 1,
             onDismiss = { showAddRowDialog = false },
-            onConfirm = { spec, labelPrefix, coreCount, batchCount ->
+            existingRowsOf = { id -> session.rows.count { it.assetId == id } },
+            onConfirm = { spec, labelPrefix, batchCount ->
+                val existing = session.rows.count { it.assetId == spec.id }
+                val numbered = existing + batchCount > 1
                 val newEntries = (1..batchCount).map { idx ->
                     val order = session.rows.size + idx
+                    val n = existing + idx
                     val finalLabel = when {
-                        labelPrefix.isNotBlank() && batchCount > 1 -> "$labelPrefix #$idx"
+                        labelPrefix.isNotBlank() && numbered -> "$labelPrefix #$n"
                         labelPrefix.isNotBlank() -> labelPrefix
-                        batchCount > 1 -> "${spec.nama} #$idx"
+                        numbered -> "${spec.nama} #$n"
                         else -> spec.nama
                     }
                     ScheduleRow(
@@ -561,17 +600,11 @@ private fun TimemarkAppRoot() {
                         assetName = spec.nama,
                         category = spec.kategori,
                         baseMinutes = spec.waktu_menit,
-                        isPerCore = spec.isPerCore,
-                        coreCount = coreCount,
                         labelName = finalLabel,
                         startMinuteOfDay = session.globalStartMinuteOfDay
                     )
                 }
-                val chained = ScheduleCalculator.rechainRows(
-                    session.rows + newEntries,
-                    session.globalStartMinuteOfDay
-                )
-                updateSession(session.copy(rows = chained))
+                commitRows(session.rows + newEntries)
                 showAddRowDialog = false
             }
         )
@@ -619,16 +652,14 @@ private fun TimemarkAppRoot() {
                         )
                     } else it
                 }
-                val chained = ScheduleCalculator.rechainRows(updated, session.globalStartMinuteOfDay)
-                updateSession(session.copy(rows = chained))
+                commitRows(updated)
                 editingRow = null
             },
             onDeleteRow = {
                 target.photos.values.forEach { storageManager.deleteCapturedPhoto(it) }
                 target.allInspectionPhotos().forEach { storageManager.deleteCapturedPhoto(it) }
                 val remaining = session.rows.filterNot { it.rowId == target.rowId }
-                val chained = ScheduleCalculator.rechainRows(remaining, session.globalStartMinuteOfDay)
-                updateSession(session.copy(rows = chained))
+                commitRows(remaining)
                 editingRow = null
             }
         )

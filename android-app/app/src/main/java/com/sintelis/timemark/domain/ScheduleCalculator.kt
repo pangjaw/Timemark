@@ -59,6 +59,35 @@ object ScheduleCalculator {
         }
     }
 
+    const val WORK_START_MINUTE = 6 * 60
+    const val CUTOFF_MINUTE = 18 * 60
+    /** 100% maksimal 23:59 (sesi satu tanggal). */
+    const val DAY_END_MINUTE = 23 * 60 + 59
+
+    /** Aset yang durasinya tetap per baris (tidak dibagi jumlah baris). */
+    private val perRowAssetIds = setOf(6, 8, 10, 15, 18, 37)
+
+    fun isDurationSplit(assetId: Int): Boolean = assetId !in perRowAssetIds
+
+    /** total dibagi n (bulat ke bawah), sisa ke baris terakhir. */
+    fun splitDuration(total: Int, n: Int, index: Int): Int {
+        val count = n.coerceAtLeast(1)
+        val base = total / count
+        return if (index == count - 1) base + total % count else base
+    }
+
+    /** Jumlah baris maksimum agar tiap baris tetap minimal 1 menit. */
+    fun maxRowsFor(asset: AssetSpec): Int =
+        if (isDurationSplit(asset.id)) asset.waktu_menit.coerceAtLeast(1) else Int.MAX_VALUE
+
+    private fun plannedDuration(row: ScheduleRow, rows: List<ScheduleRow>): Int {
+        if (row.isPerCore) return row.coreCount.coerceAtLeast(1) * row.baseMinutes // sesi lama
+        if (!isDurationSplit(row.assetId)) return row.baseMinutes.coerceAtLeast(1)
+        val group = rows.filter { it.assetId == row.assetId }
+        return splitDuration(row.baseMinutes, group.size, group.indexOfFirst { it.rowId == row.rowId })
+            .coerceAtLeast(1)
+    }
+
     fun slotDateTime(
         workDateIso: String,
         startMinuteOfDay: Int,
@@ -66,19 +95,16 @@ object ScheduleCalculator {
         slot: PhotoSlot
     ): LocalDateTime {
         val baseDate = LocalDate.parse(workDateIso)
-        val dayOffset = startMinuteOfDay.floorDiv(1440).toLong()
         val minuteInDay = ((startMinuteOfDay % 1440) + 1440) % 1440
-        val startDateTime = LocalDateTime.of(
-            baseDate.plusDays(dayOffset),
-            LocalTime.of(minuteInDay / 60, minuteInDay % 60)
-        )
+        val startDateTime = LocalDateTime.of(baseDate, LocalTime.of(minuteInDay / 60, minuteInDay % 60))
         val offsetSeconds = when (slot) {
             PhotoSlot.ZERO -> 0L
             PhotoSlot.FIFTY -> (durationMinutes * 30.0).roundToLong()
             PhotoSlot.HUNDRED -> durationMinutes * 60L
             PhotoSlot.INSPECTION -> 0L
         }
-        return startDateTime.plusSeconds(offsetSeconds)
+        // Sesi selalu satu tanggal: 24:00 tampil 00:00 di tanggal sesi.
+        return baseDate.atTime(startDateTime.plusSeconds(offsetSeconds).toLocalTime())
     }
 
     fun slotDateTime(workDateIso: String, row: ScheduleRow, slot: PhotoSlot): LocalDateTime {
@@ -95,22 +121,33 @@ object ScheduleCalculator {
     }
 
     /**
-     * Recalculates sequential start times across rows.
-     * Row 0 starts at [globalStartMinuteOfDay] unless manually locked.
-     * Row i > 0 starts at Row i-1's 100% completion minute unless manually locked.
+     * Rantai jam berurutan dengan aturan sesi satu tanggal:
+     * - durasi aset terbagi = total ÷ jumlah baris grup (assetId sama);
+     * - aset baru yang akan mulai >= 18:00 diulang dari 06:00 (tanggal sama);
+     * - grup yang sudah berjalan boleh lewat 18:00;
+     * - 100% tidak pernah lewat 24:00 (durasi dipotong).
+     * Baris terkunci manual dihormati.
      */
     fun rechainRows(rows: List<ScheduleRow>, globalStartMinuteOfDay: Int): List<ScheduleRow> {
         if (rows.isEmpty()) return emptyList()
         val result = ArrayList<ScheduleRow>(rows.size)
         var cursorMinute = globalStartMinuteOfDay
+        var prevAssetId: Int? = null
         rows.forEachIndexed { index, row ->
-            val startMin = if (row.startTimeLocked) row.startMinuteOfDay else cursorMinute
+            var startMin = if (row.startTimeLocked) row.startMinuteOfDay else cursorMinute
+            if (!row.startTimeLocked && startMin >= CUTOFF_MINUTE && row.assetId != prevAssetId) {
+                startMin = WORK_START_MINUTE
+            }
+            startMin = startMin.coerceIn(0, DAY_END_MINUTE - 1)
+            val duration = plannedDuration(row, rows).coerceAtMost(DAY_END_MINUTE - startMin)
             val updated = row.copy(
                 orderNumber = index + 1,
-                startMinuteOfDay = startMin
+                startMinuteOfDay = startMin,
+                durationMinutes = duration
             )
             result.add(updated)
-            cursorMinute = startMin + updated.effectiveDurationMinutes()
+            cursorMinute = startMin + duration
+            prevAssetId = row.assetId
         }
         return result
     }
@@ -151,6 +188,14 @@ object ScheduleCalculator {
     fun formatExifTimestamp(dateTime: LocalDateTime): String {
         return dateTime.format(DateTimeFormatter.ofPattern("yyyy:MM:dd HH:mm:ss", Locale.US))
     }
+
+    /** Ambil "HH:mm" dari timestamp EXIF "yyyy:MM:dd HH:mm:ss". */
+    fun exifTimeHHmm(timestamp: String): String? =
+        if (timestamp.length >= 16 && timestamp[4] == ':' && timestamp[10] == ' ') {
+            timestamp.substring(11, 16)
+        } else {
+            null
+        }
 
     fun formatWatermarkDateTime(dateTime: LocalDateTime, style: DateFormatStyle): String {
         val datePart = formatWatermarkDateOnly(dateTime, style)
