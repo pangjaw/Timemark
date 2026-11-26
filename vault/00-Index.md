@@ -3,7 +3,7 @@ title: Timemark Knowledge Vault Index
 tags:
   - index
   - moc
-updated: 2026-11-12
+updated: 2026-11-21
 ---
 
 # Timemark Knowledge Vault
@@ -23,7 +23,7 @@ Pusat dokumentasi teknis, catatan investigasi *reverse engineering* (REA), keput
 | :--- | :--- | :--- |
 | **01 · Arsitektur** | Pemetaan sistem target & desain aplikasi Android Timemark | [[01-Architecture/Overview]] |
 | **02 · Investigasi REA** | Panduan, template, & log temuan berbasis bukti | [[02-Investigations/README]] |
-| **03 · Keputusan (ADR)** | Catatan keputusan teknis, UX kamera, & perbaikan bug | [[03-Decisions/ADR-001-REA-Isolated-Runtime]] · [[03-Decisions/ADR-002-Android-App-Fixes-And-UX-Decisions]] · [[03-Decisions/ADR-003-Aturan-Jam-Sesi-Foto]] |
+| **03 · Keputusan (ADR)** | Catatan keputusan teknis, UX kamera, & perbaikan bug | [[03-Decisions/ADR-001-REA-Isolated-Runtime]] · [[03-Decisions/ADR-002-Android-App-Fixes-And-UX-Decisions]] · [[03-Decisions/ADR-003-Aturan-Jam-Sesi-Foto]] · [[03-Decisions/ADR-004-Foto-Bersama-Slot-0-100]] |
 | **04 · Tugas & Backlog** | Daftar riset, implementasi, bug fix, & status progres | [[04-Tasks/Backlog]] |
 | **05 · Changelog** | Log agent: analisa akar masalah & perbaikan (Tahap A/C) | [[05-Changelog]] |
 

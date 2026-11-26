@@ -1,12 +1,17 @@
-# PROGRESS.md
+# PROGRESS.md — Menghilangkan Box Hitam di Belakang Tanggal Watermark (Opsi 3)
 
-## Tahap A: Analisa & Rencana
-[ ] Task 1: Baca file (AssetModels.kt, ScheduleCalculator.kt, PhotoStorageManager.kt, MainActivity.kt, ScheduleGridScreen.kt, CameraCaptureScreen.kt)
-[ ] Task 2: Buat sharedPhotoMap di SessionState
-[ ] Task 3: Ubah splitDuration & foto shared logic
-[ ] Task 4: Ubah nextSlotAfterCapture + auto-scroll
-[ ] Task 5: Update foto replace logic agar hanya mempengaruhi baris yang dipilih
-[ ] Task 6: Update test dan verifikasi di HP
+**Sumber:** [PLAN.md](PLAN.md) · **Status:** Tahap C — semua task (T1–T2) selesai.
 
-## Tahap B: Eksekusi
-## Tahap C: Penutupan
+## Task
+
+- [x] **T1 · Renderer JPEG** — `WatermarkRenderer.kt` (`drawBottomLeftBlock`: hapus `pillRect`/`pillBg`/`pillPadH`/`pillPadV`, tambah `setShadowLayer` pada `datePaint`, `dateHeight`, rata kiri `contentLeft`). Verifikasi: `compileDebugKotlin` BUILD SUCCESSFUL
+- [x] **T2 · Live Preview Kamera** — `WatermarkPreviewOverlay.kt` (hapus `.clip`/`.background`/padding pill pada `Box` tanggal, pertahankan `clickable`, `Text` tanggal pakai `TextStyle(shadow = dropShadow)`). Verifikasi: `compileDebugKotlin testDebugUnitTest assembleDebug` BUILD SUCCESSFUL (setelah `gradlew --stop` + hapus `build/test-results/testDebugUnitTest` akibat direktori terkunci)
+
+## Perintah Verifikasi
+
+```powershell
+cd android-app
+cmd /c "gradlew.bat compileDebugKotlin --console=plain"
+cmd /c "gradlew.bat testDebugUnitTest --console=plain"
+cmd /c "gradlew.bat assembleDebug --console=plain"
+```

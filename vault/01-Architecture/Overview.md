@@ -4,7 +4,7 @@ tags:
   - architecture
   - overview
 status: active
-updated: 2026-11-12
+updated: 2026-11-21
 ---
 
 # Arsitektur Sistem Timemark
@@ -27,13 +27,13 @@ Dokumen ini memisahkan secara jelas antara **perilaku target yang diamati via RE
 * **Stack & Runtime:** Native Android **Kotlin + Jetpack Compose (Material 3) + CameraX + ExifInterface + Gson**, `minSdk 26`, `targetSdk 36`, `compileSdk 37` (Android SDK lokal; varian `release` ditandatangani dengan konfigurasi *debug* agar kompatibel dengan instalasi pembaruan langsung dan mengaktifkan optimasi runtime Compose).
 * **Struktur Modul (`com.sintelis.timemark`):**
   * `domain/`
-    * [`AssetModels.kt`](../../android-app/app/src/main/java/com/sintelis/timemark/domain/AssetModels.kt) — Model katalog 38 aset, slot jadwal (`ZERO`, `FIFTY`, `HUNDRED`, dan `INSPECTION` tanpa jam), `ScheduleRow` (dengan `includeInspection` & multi-foto `inspectionPhotos`), `WatermarkConfig` (`brandSubText` default kosong `""`), dan `SessionState` (`watermarkSchemaVersion = 2`).
-    * [`ScheduleCalculator.kt`](../../android-app/app/src/main/java/com/sintelis/timemark/domain/ScheduleCalculator.kt) — Perhitungan durasi aset (termasuk kasus khusus `Serat Optik` = `jumlahCore × 6` menit), `rechainRows`, slot `0% / 50% / 100%`, *rollback* slot saat hapus foto, serta pemformatan tanggal-jam (`formatWatermarkDateTime`) dan tanggal saja (`formatWatermarkDateOnly`).
+    * [`AssetModels.kt`](../../android-app/app/src/main/java/com/sintelis/timemark/domain/AssetModels.kt) — Model katalog 38 aset, slot jadwal (`ZERO`, `FIFTY`, `HUNDRED`, dan `INSPECTION` tanpa jam), `ScheduleRow` (dengan `includeInspection` & multi-foto `inspectionPhotos`), `WatermarkConfig` (`brandSubText` default kosong `""`), dan `SessionState` (`watermarkSchemaVersion = 2`; foto tetap per baris di `ScheduleRow.photos`, tanpa peta bersama — [[03-Decisions/ADR-004-Foto-Bersama-Slot-0-100]]).
+    * [`ScheduleCalculator.kt`](../../android-app/app/src/main/java/com/sintelis/timemark/domain/ScheduleCalculator.kt) — Perhitungan durasi aset (Serat Optik 30 menit/baris), `rechainRows`, slot `0% / 50% / 100%`, *rollback* slot saat hapus foto, atur foto per-slot `applySlotCapture` (sebar 0%/100% hanya ke slot kosong aset sama; replace hanya baris sumber; 50% selalu per baris), `usesSharedPhotos` berbasis `perRowPhotoAssetIds` terpisah dari `perRowAssetIds` (durasi), `isPhotoUsedElsewhere`/`photoRowUsageCount` untuk hapus & restamp aman, fokus selalu ke baris sumber (`focusRowAfterCapture`), serta pemformatan tanggal-jam (`formatWatermarkDateTime`) dan tanggal saja (`formatWatermarkDateOnly`).
   * `data/`
     * [`AssetCatalogRepository.kt`](../../android-app/app/src/main/java/com/sintelis/timemark/data/AssetCatalogRepository.kt) — Pemuatan `data_acuan_tenaga_gabungan.json` bawaan maupun import JSON kustom.
     * [`SessionStore.kt`](../../android-app/app/src/main/java/com/sintelis/timemark/data/SessionStore.kt) — Persistensi `timemark_session.json` asinkron via `ioExecutor` (penulisan atomik `.tmp` → rename) serta `normalizeLoadedSession()` untuk mencegah *crash* akibat *null field* dari deserialisasi `Gson` (`Unsafe`) pada skema lama dan membersihkan `brandSubText == "Sintelis 1.21"` saat migrasi ke `watermarkSchemaVersion = 2`.
     * [`ThumbnailCache.kt`](../../android-app/app/src/main/java/com/sintelis/timemark/data/ThumbnailCache.kt) — Cache *in-memory* `LruCache` (~16 MB) dengan decoding latar belakang `Dispatchers.IO`, `inSampleSize`, dan `Bitmap.Config.RGB_565` (`rememberAsyncBitmap`) untuk menjaga kelancaran scroll grid/dialog.
-    * [`PhotoStorageManager.kt`](../../android-app/app/src/main/java/com/sintelis/timemark/data/PhotoStorageManager.kt) — Penyimpanan JPEG + metadata EXIF (`DateTimeOriginal`, koordinat GPS), publikasi galeri Android lewat `MediaStore` (`IS_PENDING` Android Q+ / `MEDIA_SCANNER` fallback), struktur folder `Pictures/Timemark/<Tanggal>/<NN_NamaAset>/{0,50,100}.jpg` & `pemeriksaan_N.jpg`, mode langsung `Pictures/Timemark/FotoLangsung/<Tanggal>/TIMEMARK_<YYYYMMDD>_<HHmmss_SSS>.jpg`, serta ekspor `.zip` beserta `schedule_export.json`.
+    * [`PhotoStorageManager.kt`](../../android-app/app/src/main/java/com/sintelis/timemark/data/PhotoStorageManager.kt) — Penyimpanan JPEG + metadata EXIF (`DateTimeOriginal`, koordinat GPS), publikasi galeri Android lewat `MediaStore` (`IS_PENDING` Android Q+ / `MEDIA_SCANNER` fallback), struktur folder `Pictures/Timemark/<Tanggal>/<NN_NamaAset>/{0,50,100}.jpg` & `pemeriksaan_N.jpg`, mode langsung `Pictures/Timemark/FotoLangsung/<Tanggal>/TIMEMARK_<YYYYMMDD>_<HHmmss_SSS>.jpg`, ekspor `.zip` beserta `schedule_export.json`, `stampForRows` (decode Asli sekali → render per jam baris → file per baris), `saveScheduledPhoto(deletePrevious)`, `deleteCapturedPhoto(deleteOriginal)`, serta restamp per baris dengan pengaman "path dipakai >1 baris" untuk data lama.
   * `location/`
     * [`LocationController.kt`](../../android-app/app/src/main/java/com/sintelis/timemark/location/LocationController.kt) — GPS (`LocationManager`) + `Geocoder` Indonesia 2 baris + mode edit/kunci lokasi manual, disertai filter jarak `< 25 m` di [`MainActivity.kt`](../../android-app/app/src/main/java/com/sintelis/timemark/MainActivity.kt) untuk mencegah *recompose* & panggilan `Geocoder` berulang.
   * `camera/`
@@ -51,4 +51,6 @@ Dokumen ini memisahkan secara jelas antara **perilaku target yang diamati via RE
 * [[02-Investigations/INV-001-timemark-apk-rea]]
 * [[03-Decisions/ADR-001-REA-Isolated-Runtime]]
 * [[03-Decisions/ADR-002-Android-App-Fixes-And-UX-Decisions]]
+* [[03-Decisions/ADR-003-Aturan-Jam-Sesi-Foto]]
+* [[03-Decisions/ADR-004-Foto-Bersama-Slot-0-100]]
 * [[04-Tasks/Backlog]]

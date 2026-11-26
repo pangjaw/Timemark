@@ -1,24 +1,50 @@
-# PLAN.md — Foto aset sama di slot 0 dan 100 (shared untuk aset non-perRow, ganti hanya baris yang dipilih)
+# PLAN.md — Menghilangkan Box Hitam di Belakang Tanggal Watermark (Opsi 3)
 
-## Goal
-- Buat foto aset (kecuali Axle Counter, Peraga Sinyal, Wesel, Serat Optik) sekali saja muncul di slot foto 0 dan 100 di semua baris aset yang sama.
-- Setelah foto diambil di baris tertentu, kembalikan tampilan langsung ke baris itu.
-- Kalau user mengganti foto 0/100 di baris tertentu, maka foto yang terganti HANYA pada baris yang dipilih (bukan shared ke semua baris).
-- Tanggal foto tetap ikut baris.
+**Tanggal:** 2026-11-26
+**Status:** Tahap A (rencana final Opsi 3) — **hanya rencana**, menunggu perintah eksekusi. Kode produksi belum diubah.
+**Baseline:** `WatermarkRenderer.kt` dan `WatermarkPreviewOverlay.kt` selalu menggambar pill/box hitam semi-transparan di belakang teks tanggal untuk kedua `DateFormatStyle`.
 
-## Akar Masalah & Bukti
-Saat ini slot 0/100 terpisah per baris. User minta shared untuk slot 0/100, tapi hanya setelah kedua slot itu diambil di baris yang sama. Ganti foto hanya mempengaruhi baris yang dipilih.
+---
 
-## Daftar Task Berurutan
-1. read AssetModels.kt, ScheduleCalculator.kt, PhotoStorageManager.kt, MainActivity.kt, ScheduleGridScreen.kt, CameraCaptureScreen.kt
-2. buat sharedPhotoMap: Map<Int, CapturedSlotPhoto> di SessionState (hanya untuk slot 0 & 100)
-3. ubah splitDuration agar bagi ke slot 0 & 100 (hanya aset non-perRow)
-4. ubah nextSlotAfterCapture agar setelah slot 0/100 diambil, auto back ke baris foto terakhir
-5. update foto replace logic agar hanya mempengaruhi baris yang dipilih
-6. update test dan verifikasi di HP
+## 1. Goal
 
-## Mitigasi Risiko
-- Aset perRow (6,8,10,15,18,37) tetap terpisah
-- Foto lama tidak di-stamp ulang
-- Shared photo simpan di SessionState
-- Ganti foto hanya mempengaruhi baris yang dipilih
+1. Menghilangkan box/pill hitam di belakang teks tanggal secara permanen (tanpa toggle UI di Pengaturan maupun `BrandEditDialog` — KISS/YAGNI) untuk seluruh format tanggal (`PILL_SHORT_MONTH` dan `DAY_COMMA_MONTH`).
+2. Menambahkan *drop shadow* pada teks tanggal agar tetap terbaca jelas di atas latar foto terang, serta meratakan posisi teks tanggal rata kiri sejajar alamat di bawahnya.
+3. Menjaga konsistensi visual 1:1 antara *live preview* kamera (`WatermarkPreviewOverlay`) dan hasil JPEG final (`WatermarkRenderer`).
+
+---
+
+## 2. Analisa & Bukti Kode
+
+| # | Lokasi & Bukti | Kondisi Saat Ini |
+| :- | :--- | :--- |
+| 1 | [`WatermarkRenderer.kt:270-328`](android-app/app/src/main/java/com/sintelis/timemark/camera/WatermarkRenderer.kt#L270-L328) | `drawBottomLeftBlock` menggambar `pillRect` dengan `pillBg` (`Color.argb(148, 0, 0, 0)`), menggeser teks tanggal sebesar `pillPadH` (`shortEdge * 0.02f`) dan `pillPadV` (`shortEdge * 0.01f`), dan `datePaint` belum memakai `setShadowLayer`. |
+| 2 | [`WatermarkRenderer.kt:280-285`](android-app/app/src/main/java/com/sintelis/timemark/camera/WatermarkRenderer.kt#L280-L285) | `addrPaint` sudah memakai `setShadowLayer(shortEdge * 0.008f, 0f, shortEdge * 0.002f, Color.argb(225, 0, 0, 0))` tanpa box hitam — pola yang sama dipakai untuk `datePaint`. |
+| 3 | [`WatermarkPreviewOverlay.kt:129-153`](android-app/app/src/main/java/com/sintelis/timemark/ui/WatermarkPreviewOverlay.kt#L129-L153) | `Box` pembungkus teks tanggal memakai `.clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 8.dp, vertical = 3.dp)`, dan `Text` tanggal belum memakai `shadow = dropShadow` seperti baris alamat di baris 165 & 176. |
+
+---
+
+## 3. Daftar Task Berurutan
+
+- **T1 · Renderer JPEG ([`WatermarkRenderer.kt:266-333`](android-app/app/src/main/java/com/sintelis/timemark/camera/WatermarkRenderer.kt#L266-L333)):**
+  - Hapus variabel `pillPadH`, `pillPadV`, `pillRect`, `pillBg`, dan pemanggilan `canvas.drawRoundRect(pillRect, ...)` pada `drawBottomLeftBlock`.
+  - Tambah `setShadowLayer(shortEdge * 0.008f, 0f, shortEdge * 0.002f, Color.argb(225, 0, 0, 0))` pada `datePaint` (sama dengan `addrPaint`).
+  - Hitung `dateHeight = dateFm.descent - dateFm.ascent` untuk `totalHeight` dan `currentY` alamat; gambar `dateText` di `x = contentLeft` dan `y = blockTop - dateFm.ascent` agar sejajar rata kiri dengan alamat dan garis vertikal oranye (`barRect`) tetap pas dari puncak tanggal sampai dasar alamat.
+  - Verifikasi: `cmd /c "cd android-app && gradlew.bat compileDebugKotlin"`.
+
+- **T2 · Live Preview Kamera ([`WatermarkPreviewOverlay.kt:129-153`](android-app/app/src/main/java/com/sintelis/timemark/ui/WatermarkPreviewOverlay.kt#L129-L153)):**
+  - Hapus `.clip(RoundedCornerShape(6.dp))`, `.background(Color.Black.copy(alpha = 0.6f))`, dan `.padding(horizontal = 8.dp, vertical = 3.dp)` pada elemen tanggal (pertahankan `clickable` saat `onClickDate != null` untuk tab `Foto Langsung`).
+  - Tambahkan `style = TextStyle(shadow = dropShadow)` pada `Text` tanggal agar seragam dengan teks alamat di bawahnya dan hasil JPEG final.
+  - Verifikasi: `cmd /c "cd android-app && gradlew.bat compileDebugKotlin && gradlew.bat testDebugUnitTest && gradlew.bat assembleDebug"`.
+
+---
+
+## 4. Mitigasi Risiko
+
+1. **Keterbacaan teks putih pada latar terang (langit/beton/pantulan cahaya):**
+   - Mitigasi: `datePaint` memakai `setShadowLayer` dan `Text` preview memakai `dropShadow` dengan ketebalan & opasitas yang sama dengan teks alamat dan branding.
+2. **Dampak ke model/sesi & fitur lain:**
+   - Tidak ada perubahan pada `AssetModels.kt`, `SessionStore.kt`, `ScheduleCalculator.kt`, maupun `ManualAndSettingsScreens.kt` — risiko regresi pada `timemark_session.json` dan unit test jadwal nol.
+   - Pill koordinat GPS di kiri atas (`drawGpsPill`) tetap tidak disentuh.
+3. **Foto lama yang sudah tersimpan:**
+   - Foto yang sudah di-stamp sebelumnya tetap memakai piksel lama kecuali di-restamp ulang dari `Asli` saat jadwal diubah; semua foto baru otomatis tampil tanpa box hitam.

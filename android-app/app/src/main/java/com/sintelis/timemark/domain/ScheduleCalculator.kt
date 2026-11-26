@@ -67,7 +67,20 @@ object ScheduleCalculator {
     /** Aset yang durasinya tetap per baris (tidak dibagi jumlah baris). */
     private val perRowAssetIds = setOf(6, 8, 10, 15, 18, 37)
 
+    /**
+     * Aset yang foto 0%/100%-nya selalu per baris. Terpisah dari [perRowAssetIds]
+     * (durasi) agar perubahan kategori foto tidak mengubah jadwal.
+     */
+    private val perRowPhotoAssetIds = setOf(2, 3, 6, 8, 9, 10, 11, 12, 15, 18, 37)
+
     fun isDurationSplit(assetId: Int): Boolean = assetId !in perRowAssetIds
+
+    /** Aset "1 foto untuk semua": 0%/100% boleh disebar ke baris lain yang masih kosong. */
+    fun usesSharedPhotos(assetId: Int): Boolean = assetId !in perRowPhotoAssetIds
+
+    /** Slot yang bisa disebar (0% dan 100%). Slot 50% selalu per baris. */
+    fun isSharedSlot(slot: PhotoSlot): Boolean =
+        slot == PhotoSlot.ZERO || slot == PhotoSlot.HUNDRED
 
     /** total dibagi n (bulat ke bawah), sisa ke baris terakhir. */
     fun splitDuration(total: Int, n: Int, index: Int): Int {
@@ -79,6 +92,78 @@ object ScheduleCalculator {
     /** Jumlah baris maksimum agar tiap baris tetap minimal 1 menit. */
     fun maxRowsFor(asset: AssetSpec): Int =
         if (isDurationSplit(asset.id)) asset.waktu_menit.coerceAtLeast(1) else Int.MAX_VALUE
+
+    /**
+     * Baris target penyebaran: aset sama, slot masih kosong, bukan baris sumber.
+     * Kosong untuk aset per-baris, slot 50%, maupun saat replace (slot sudah terisi).
+     */
+    fun spreadTargetRowIds(session: SessionState, rowId: String, slot: PhotoSlot): List<String> {
+        val source = session.rows.firstOrNull { it.rowId == rowId } ?: return emptyList()
+        if (!usesSharedPhotos(source.assetId) || !isSharedSlot(slot)) return emptyList()
+        if (source.photoFor(slot) != null) return emptyList()
+        return session.rows.filter {
+            it.rowId != rowId && it.assetId == source.assetId && it.photoFor(slot) == null
+        }.map { it.rowId }
+    }
+
+    /**
+     * Simpan hasil capture ke baris [rowId] / [slot]. [spreadPhotos] berisi salinan
+     * per baris target (sudah berstempel jam baris tersebut) dari [spreadTargetRowIds].
+     * Baris sumber selalu memakai [photo]; replace tidak menyebar.
+     */
+    fun applySlotCapture(
+        session: SessionState,
+        rowId: String,
+        slot: PhotoSlot,
+        photo: CapturedSlotPhoto,
+        spreadPhotos: Map<String, CapturedSlotPhoto> = emptyMap()
+    ): SessionState {
+        val targets = spreadTargetRowIds(session, rowId, slot).toSet()
+        val rows = session.rows.map { row ->
+            when (row.rowId) {
+                rowId -> row.copy(photos = row.photos + (slot.name to photo))
+                in targets -> spreadPhotos[row.rowId]?.let { spread ->
+                    row.copy(photos = row.photos + (slot.name to spread))
+                } ?: row
+                else -> row
+            }
+        }
+        return session.copy(rows = rows)
+    }
+
+    /** True bila [photo] masih dirujuk baris lain, baik lewat file maupun foto Aslinya. */
+    fun isPhotoUsedElsewhere(
+        session: SessionState,
+        rowId: String,
+        photo: CapturedSlotPhoto
+    ): Boolean = session.rows.any { row ->
+        row.rowId != rowId && (
+            usesPhotoPath(row, photo.localPath) ||
+                (photo.originalUri != null && usesPhotoUri(row, photo.originalUri))
+            )
+    }
+
+    /** True bila foto Asli [photo] masih dipakai baris lain. */
+    fun isOriginalUsedElsewhere(
+        session: SessionState,
+        rowId: String,
+        photo: CapturedSlotPhoto
+    ): Boolean {
+        val uri = photo.originalUri ?: return false
+        return session.rows.any { row -> row.rowId != rowId && usesPhotoUri(row, uri) }
+    }
+
+    /** Jumlah baris berbeda yang merujuk path foto ini. */
+    fun photoRowUsageCount(rows: List<ScheduleRow>, localPath: String): Int =
+        rows.count { usesPhotoPath(it, localPath) }
+
+    private fun usesPhotoPath(row: ScheduleRow, localPath: String): Boolean =
+        row.photos.values.any { it.localPath == localPath } ||
+            row.inspectionPhotos.any { it.localPath == localPath }
+
+    private fun usesPhotoUri(row: ScheduleRow, originalUri: String): Boolean =
+        row.photos.values.any { it.originalUri == originalUri } ||
+            row.inspectionPhotos.any { it.originalUri == originalUri }
 
     private fun plannedDuration(row: ScheduleRow, rows: List<ScheduleRow>): Int {
         if (row.isPerCore) return row.coreCount.coerceAtLeast(1) * row.baseMinutes // sesi lama
@@ -170,6 +255,11 @@ object ScheduleCalculator {
         }
         return ordered.firstOrNull { !row.photos.containsKey(it.name) }
     }
+
+    /**
+     * Setiap capture Scheduled kembali ke baris sumber, apa pun slot/jenis asetnya.
+     */
+    fun focusRowAfterCapture(row: ScheduleRow): String? = row.rowId
 
     /**
      * Removes [deletedSlot] from [row] and returns the updated row paired with the

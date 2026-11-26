@@ -267,8 +267,6 @@ object WatermarkRenderer {
         val addrTextSize = shortEdge * 0.028f
         val barWidth = (shortEdge * 0.0085f).coerceAtLeast(4f)
         val barGap = shortEdge * 0.018f
-        val pillPadH = shortEdge * 0.02f
-        val pillPadV = shortEdge * 0.01f
         val blockSpacing = shortEdge * 0.014f
         val lineSpacing = shortEdge * 0.008f
 
@@ -276,6 +274,7 @@ object WatermarkRenderer {
             color = Color.WHITE
             textSize = dateTextSize
             typeface = boldFace
+            setShadowLayer(shortEdge * 0.008f, 0f, shortEdge * 0.002f, Color.argb(225, 0, 0, 0))
         }
         val addrPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
@@ -286,7 +285,7 @@ object WatermarkRenderer {
 
         val dateFm = datePaint.fontMetrics
         val addrFm = addrPaint.fontMetrics
-        val datePillH = pillPadV * 2 + (dateFm.descent - dateFm.ascent)
+        val dateHeight = dateFm.descent - dateFm.ascent
         val addrLineH = addrFm.descent - addrFm.ascent
 
         val hasLine1 = line1.isNotBlank()
@@ -296,7 +295,7 @@ object WatermarkRenderer {
             hasLine1 || hasLine2 -> addrLineH
             else -> 0f
         }
-        val totalHeight = datePillH + (if (addrBlockH > 0f) blockSpacing + addrBlockH else 0f)
+        val totalHeight = dateHeight + (if (addrBlockH > 0f) blockSpacing + addrBlockH else 0f)
         val blockTop = canvasHeight - margin - totalHeight
         val contentLeft = margin + barWidth + barGap
 
@@ -307,29 +306,12 @@ object WatermarkRenderer {
         val barRect = RectF(margin, blockTop, margin + barWidth, canvasHeight - margin)
         canvas.drawRoundRect(barRect, barWidth * 0.5f, barWidth * 0.5f, barPaint)
 
-        // Timestamp pill
-        val maxDateWidth = canvasWidth * 0.68f - contentLeft
-        val dateTextWidth = datePaint.measureText(dateText).coerceAtMost(maxDateWidth)
-        val pillRect = RectF(
-            contentLeft,
-            blockTop,
-            contentLeft + dateTextWidth + pillPadH * 2,
-            blockTop + datePillH
-        )
-        val pillBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(148, 0, 0, 0)
-        }
-        canvas.drawRoundRect(pillRect, datePillH * 0.24f, datePillH * 0.24f, pillBg)
-        canvas.drawText(
-            dateText,
-            contentLeft + pillPadH,
-            blockTop + pillPadV - dateFm.ascent,
-            datePaint
-        )
+        // Tanggal rata kiri sejajar alamat, tanpa box hitam (drop shadow pada datePaint).
+        canvas.drawText(dateText, contentLeft, blockTop - dateFm.ascent, datePaint)
 
         // Two address lines
         val maxAddrWidth = canvasWidth * 0.74f - contentLeft
-        var currentY = blockTop + datePillH + blockSpacing - addrFm.ascent
+        var currentY = blockTop + dateHeight + blockSpacing - addrFm.ascent
         if (hasLine1) {
             val clipped1 = ellipsize(line1, addrPaint, maxAddrWidth)
             canvas.drawText(clipped1, contentLeft, currentY, addrPaint)

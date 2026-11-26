@@ -191,4 +191,238 @@ class ScheduleCalculatorTest {
         assertEquals(0, row.allInspectionPhotos().size)
         assertEquals(0, row.capturedCount())
     }
+
+    private fun sharedPhoto(tag: String) = CapturedSlotPhoto(
+        localPath = "$tag.jpg", null, "2026:11:12 06:00:00", "0,0"
+    )
+
+    private fun stampedPhoto(
+        tag: String,
+        timestamp: String = "2026:11:12 06:00:00",
+        originalUri: String? = null
+    ) = CapturedSlotPhoto(
+        localPath = "$tag.jpg", null, timestamp, "0,0", originalUri = originalUri
+    )
+
+    @Test
+    fun `photo categories follow final shared versus per-row rule`() {
+        listOf(5, 7, 16, 17, 34, 35, 36).forEach {
+            assertTrue("asset $it harus shared", ScheduleCalculator.usesSharedPhotos(it))
+        }
+        listOf(2, 3, 6, 8, 9, 10, 11, 12, 15, 18, 37).forEach {
+            assertTrue("asset $it harus per baris", !ScheduleCalculator.usesSharedPhotos(it))
+        }
+        assertTrue(ScheduleCalculator.isSharedSlot(PhotoSlot.ZERO))
+        assertTrue(ScheduleCalculator.isSharedSlot(PhotoSlot.HUNDRED))
+        assertTrue(!ScheduleCalculator.isSharedSlot(PhotoSlot.FIFTY))
+    }
+
+    @Test
+    fun `spread targets are empty slots of same asset excluding source`() {
+        val rows = (1..5).map { row("p$it", 5, 420) } + row("ac1", 8, 45)
+        var session = SessionState("2026-11-12", rows = rows)
+        assertEquals(
+            listOf("p1", "p2", "p4", "p5"),
+            ScheduleCalculator.spreadTargetRowIds(session, "p3", PhotoSlot.ZERO)
+        )
+        assertTrue(ScheduleCalculator.spreadTargetRowIds(session, "p3", PhotoSlot.FIFTY).isEmpty())
+        assertTrue(ScheduleCalculator.spreadTargetRowIds(session, "ac1", PhotoSlot.ZERO).isEmpty())
+
+        // Slot terisi tidak boleh jadi target; replace (slot sumber terisi) tidak menyebar.
+        session = session.copy(
+            rows = session.rows.map {
+                if (it.rowId == "p2") it.copy(
+                    photos = mapOf(PhotoSlot.ZERO.name to stampedPhoto("existing-p2"))
+                ) else it
+            }
+        )
+        assertEquals(
+            listOf("p1", "p4", "p5"),
+            ScheduleCalculator.spreadTargetRowIds(session, "p3", PhotoSlot.ZERO)
+        )
+        val occupied = session.copy(
+            rows = session.rows.map {
+                if (it.rowId == "p3") it.copy(
+                    photos = mapOf(PhotoSlot.ZERO.name to stampedPhoto("existing-p3"))
+                ) else it
+            }
+        )
+        assertTrue(ScheduleCalculator.spreadTargetRowIds(occupied, "p3", PhotoSlot.ZERO).isEmpty())
+    }
+
+    @Test
+    fun `capture 0 writes source plus distinct per-row stamped copies`() {
+        val session = SessionState("2026-11-12", rows = (1..5).map { row("p$it", 5, 420) })
+        val source = stampedPhoto("zero-p3", "2026:11:12 06:30:00", "asli-1")
+        val spread = mapOf(
+            "p1" to stampedPhoto("zero-p1", "2026:11:12 06:00:00", "asli-1"),
+            "p2" to stampedPhoto("zero-p2", "2026:11:12 06:15:00", "asli-1"),
+            "p4" to stampedPhoto("zero-p4", "2026:11:12 06:45:00", "asli-1"),
+            "p5" to stampedPhoto("zero-p5", "2026:11:12 07:00:00", "asli-1")
+        )
+        val after = ScheduleCalculator.applySlotCapture(
+            session, "p3", PhotoSlot.ZERO, source, spread
+        )
+        assertEquals(source, after.rows.first { it.rowId == "p3" }.photoFor(PhotoSlot.ZERO))
+        assertEquals(spread["p1"], after.rows.first { it.rowId == "p1" }.photoFor(PhotoSlot.ZERO))
+        assertEquals("2026:11:12 07:00:00", after.rows.first { it.rowId == "p5" }
+            .photoFor(PhotoSlot.ZERO)?.capturedAtTimestamp)
+        assertEquals(5, after.rows.count { it.photoFor(PhotoSlot.ZERO) != null })
+        assertEquals(5, after.rows.map { it.photoFor(PhotoSlot.ZERO) }.distinct().size)
+        assertTrue(after.rows.all { it.photoFor(PhotoSlot.HUNDRED) == null })
+        assertTrue(after.rows.all { it.photoFor(PhotoSlot.FIFTY) == null })
+    }
+
+    @Test
+    fun `capture 100 spreads independently without touching zero`() {
+        val session0 = SessionState("2026-11-12", rows = (1..5).map { row("p$it", 5, 420) })
+        val zeros = mapOf(
+            "p1" to stampedPhoto("z1"), "p2" to stampedPhoto("z2"), "p3" to stampedPhoto("z3"),
+            "p4" to stampedPhoto("z4"), "p5" to stampedPhoto("z5")
+        )
+        var session = ScheduleCalculator.applySlotCapture(
+            session0, "p3", PhotoSlot.ZERO, zeros.getValue("p3"),
+            zeros.filterKeys { it != "p3" }
+        )
+        val targets100 = ScheduleCalculator.spreadTargetRowIds(session, "p2", PhotoSlot.HUNDRED)
+        assertEquals(listOf("p1", "p3", "p4", "p5"), targets100)
+        val source100 = stampedPhoto("hundred-p2", "2026:11:12 06:15:00")
+        val spread100 = targets100.associateWith { stampedPhoto("hundred-$it") }
+        session = ScheduleCalculator.applySlotCapture(
+            session, "p2", PhotoSlot.HUNDRED, source100, spread100
+        )
+        assertTrue(session.rows.all { it.photoFor(PhotoSlot.ZERO) == zeros.getValue(it.rowId) })
+        assertEquals(5, session.rows.count { it.photoFor(PhotoSlot.HUNDRED) != null })
+    }
+
+    @Test
+    fun `replace changes only chosen row and slot`() {
+        var session = SessionState("2026-11-12", rows = (1..5).map { row("p$it", 5, 420) })
+        val zeros = (1..5).associate { "p$it" to stampedPhoto("z$it") }
+        session = ScheduleCalculator.applySlotCapture(
+            session, "p3", PhotoSlot.ZERO, zeros.getValue("p3"), zeros.filterKeys { it != "p3" }
+        )
+        val hundreds = (1..5).associate { "p$it" to stampedPhoto("h$it") }
+        session = ScheduleCalculator.applySlotCapture(
+            session, "p2", PhotoSlot.HUNDRED, hundreds.getValue("p2"), hundreds.filterKeys { it != "p2" }
+        )
+        val before = session.rows.first { it.rowId == "p4" }.photoFor(PhotoSlot.ZERO)
+        val newZero = stampedPhoto("newzero", "2026:11:12 06:45:00")
+        // Replace: slot sumber terisi → spreadTargetRowIds kosong, spreadPhotos diabaikan.
+        val targets = ScheduleCalculator.spreadTargetRowIds(session, "p4", PhotoSlot.ZERO)
+        assertTrue(targets.isEmpty())
+        session = ScheduleCalculator.applySlotCapture(
+            session, "p4", PhotoSlot.ZERO, newZero, mapOf("p1" to newZero)
+        )
+        assertEquals(newZero, session.rows.first { it.rowId == "p4" }.photoFor(PhotoSlot.ZERO))
+        assertTrue(before != session.rows.first { it.rowId == "p4" }.photoFor(PhotoSlot.ZERO))
+        assertEquals(4, session.rows.count { it.photoFor(PhotoSlot.ZERO) == zeros.getValue(it.rowId) })
+        assertTrue(session.rows.all { it.photoFor(PhotoSlot.HUNDRED) == hundreds.getValue(it.rowId) })
+    }
+
+    @Test
+    fun `fifty slot always stays per row`() {
+        val fifty = sharedPhoto("fifty")
+        val session = SessionState("2026-11-12", rows = (1..3).map { row("p$it", 5, 420) })
+        val after = ScheduleCalculator.applySlotCapture(session, "p1", PhotoSlot.FIFTY, fifty)
+        assertEquals(fifty, after.rows.first { it.rowId == "p1" }.photoFor(PhotoSlot.FIFTY))
+        assertEquals(2, after.rows.count { it.photoFor(PhotoSlot.FIFTY) == null })
+    }
+
+    @Test
+    fun `per row assets never spread`() {
+        val zero = sharedPhoto("zero")
+        val rows = (1..2).map { row("ac$it", 8, 45) } + listOf(row("w1", 3, 45), row("pl1", 15, 45))
+        val session = SessionState("2026-11-12", rows = rows)
+        val after = ScheduleCalculator.applySlotCapture(session, "ac1", PhotoSlot.ZERO, zero)
+        assertEquals(zero, after.rows.first { it.rowId == "ac1" }.photoFor(PhotoSlot.ZERO))
+        assertNull(after.rows.first { it.rowId == "ac2" }.photoFor(PhotoSlot.ZERO))
+        assertNull(after.rows.first { it.rowId == "w1" }.photoFor(PhotoSlot.ZERO))
+        assertNull(after.rows.first { it.rowId == "pl1" }.photoFor(PhotoSlot.ZERO))
+    }
+
+    @Test
+    fun `isPhotoUsedElsewhere detects references from other rows only`() {
+        val shared = sharedPhoto("shared")
+        val unique = sharedPhoto("unique")
+        val r1 = row("p1", 5, 420).copy(
+            photos = mapOf(PhotoSlot.ZERO.name to shared, PhotoSlot.FIFTY.name to unique)
+        )
+        val r2 = row("p2", 5, 420).copy(photos = mapOf(PhotoSlot.ZERO.name to shared))
+        val session = SessionState("2026-11-12", rows = listOf(r1, r2))
+        assertTrue(ScheduleCalculator.isPhotoUsedElsewhere(session, "p1", shared))
+        assertTrue(!ScheduleCalculator.isPhotoUsedElsewhere(session, "p1", unique))
+    }
+
+    @Test
+    fun `original uri is detected across rows so the shared Asli file is preserved`() {
+        val a = stampedPhoto("a", "2026:11:12 06:00:00", "asli-1")
+        val b = stampedPhoto("b", "2026:11:12 06:15:00", "asli-1")
+        val c = stampedPhoto("c", "2026:11:12 06:30:00", "asli-2")
+        val rows = listOf(
+            row("p1", 5, 420).copy(photos = mapOf(PhotoSlot.ZERO.name to a)),
+            row("p2", 5, 420).copy(photos = mapOf(PhotoSlot.ZERO.name to b)),
+            row("p3", 5, 420).copy(photos = mapOf(PhotoSlot.ZERO.name to c))
+        )
+        val session = SessionState("2026-11-12", rows = rows)
+        assertTrue(ScheduleCalculator.isPhotoUsedElsewhere(session, "p1", a))   // lewat originalUri
+        assertTrue(ScheduleCalculator.isOriginalUsedElsewhere(session, "p1", a))
+        assertTrue(ScheduleCalculator.isOriginalUsedElsewhere(session, "p2", b))
+        assertTrue(!ScheduleCalculator.isOriginalUsedElsewhere(session, "p3", c))
+        assertTrue(!ScheduleCalculator.isPhotoUsedElsewhere(session, "p3", c))
+    }
+
+    @Test
+    fun `photoRowUsageCount counts distinct rows not slot occurrences`() {
+        val shared = sharedPhoto("shared")
+        val rows = listOf(
+            row("p1", 5, 420).copy(
+                photos = mapOf(PhotoSlot.ZERO.name to shared, PhotoSlot.HUNDRED.name to shared)
+            ),
+            row("p2", 5, 420).copy(photos = mapOf(PhotoSlot.ZERO.name to shared)),
+            row("p3", 5, 420)
+        )
+        assertEquals(2, ScheduleCalculator.photoRowUsageCount(rows, shared.localPath))
+    }
+
+    @Test
+    fun `deleting one row slot keeps photo intact for other rows`() {
+        val shared = sharedPhoto("shared")
+        val r1 = row("p1", 5, 420).copy(photos = mapOf(PhotoSlot.ZERO.name to shared))
+        val r2 = row("p2", 5, 420).copy(photos = mapOf(PhotoSlot.ZERO.name to shared))
+        val session = SessionState("2026-11-12", rows = listOf(r1, r2))
+        // File tidak dihapus karena masih dipakai p2; cukup hapus slot di p1.
+        val (updatedRow, slot) = ScheduleCalculator.rollbackOnDelete(r1, PhotoSlot.ZERO)
+        assertEquals(PhotoSlot.ZERO, slot)
+        assertNull(updatedRow.photoFor(PhotoSlot.ZERO))
+        val after = session.copy(rows = session.rows.map { if (it.rowId == "p1") updatedRow else it })
+        assertEquals(shared, after.rows.first { it.rowId == "p2" }.photoFor(PhotoSlot.ZERO))
+        assertTrue(!ScheduleCalculator.isPhotoUsedElsewhere(after, "p2", shared))
+    }
+
+    @Test
+    fun `focus always returns captured row and next slot ignores spread state`() {
+        assertEquals("p1", ScheduleCalculator.focusRowAfterCapture(row("p1", 5, 420)))
+        assertEquals("ac2", ScheduleCalculator.focusRowAfterCapture(row("ac2", 8, 45)))
+        val zero = sharedPhoto("zero")
+        var session = SessionState("2026-11-12", rows = (1..3).map { row("p$it", 5, 420) })
+        session = ScheduleCalculator.applySlotCapture(session, "p2", PhotoSlot.ZERO, zero)
+        val display = session.rows.first { it.rowId == "p2" }
+        assertEquals(PhotoSlot.FIFTY, ScheduleCalculator.nextSlotAfterCapture(display, PhotoSlot.ZERO))
+    }
+
+    @Test
+    fun `legacy sharedPhotoMap field in old session json is ignored`() {
+        val legacyJson = """
+            {
+              "workDateIso": "2026-11-12",
+              "sharedPhotoMap": {
+                "5": {"localPath": "old.jpg", "capturedAtTimestamp": "x", "stampedLocationText": "0,0"}
+              },
+              "rows": []
+            }
+        """.trimIndent()
+        val parsed = Gson().fromJson(legacyJson, SessionState::class.java)
+        assertTrue(parsed.rows.isEmpty())
+    }
 }

@@ -110,7 +110,7 @@ fun WatermarkPreviewOverlay(
             }
         }
 
-        // Bottom-left bar + date pill + 2-line address
+        // Bottom-left bar + tanggal tanpa box + 2-line address
         Row(
             modifier = Modifier
                 .align(Alignment.BottomStart)
@@ -127,11 +127,9 @@ fun WatermarkPreviewOverlay(
             )
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color.Black.copy(alpha = 0.6f))
-                        .then(if (onClickDate != null) Modifier.clickable(onClick = onClickDate) else Modifier)
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                    modifier = Modifier.then(
+                        if (onClickDate != null) Modifier.clickable(onClick = onClickDate) else Modifier
+                    )
                 ) {
                     Text(
                         text = if (includeTime) {
@@ -145,10 +143,13 @@ fun WatermarkPreviewOverlay(
                                 config.dateFormatStyle
                             )
                         },
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontFamily = RobotoCondensedFamily,
-                        fontWeight = FontWeight.Bold
+                        style = TextStyle(
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontFamily = RobotoCondensedFamily,
+                            fontWeight = FontWeight.Bold,
+                            shadow = dropShadow
+                        )
                     )
                 }
                 Column(

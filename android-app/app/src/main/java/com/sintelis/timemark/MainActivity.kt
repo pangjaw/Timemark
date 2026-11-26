@@ -101,6 +101,8 @@ private fun TimemarkAppRoot() {
 
     var currentTab by remember { mutableStateOf(MainTab.SCHEDULE) }
     var activeCamera by remember { mutableStateOf<ActiveCameraTarget?>(null) }
+    /** Baris yang harus jadi fokus grid setelah foto slot bersama diambil. */
+    var focusRowId by remember { mutableStateOf<String?>(null) }
 
     var showAddRowDialog by remember { mutableStateOf(false) }
     var showLocationDialog by remember { mutableStateOf(false) }
@@ -278,7 +280,16 @@ private fun TimemarkAppRoot() {
             onEditBrand = { showBrandDialog = true },
             onDeleteActiveSlot = {
                 if (mode is CameraMode.Scheduled) {
-                    mode.row.photoFor(mode.activeSlot)?.let { storageManager.deleteCapturedPhoto(it) }
+                    mode.row.photoFor(mode.activeSlot)?.let { photo ->
+                        if (!ScheduleCalculator.isPhotoUsedElsewhere(session, mode.row.rowId, photo)) {
+                            storageManager.deleteCapturedPhoto(
+                                photo,
+                                deleteOriginal = !ScheduleCalculator.isOriginalUsedElsewhere(
+                                    session, mode.row.rowId, photo
+                                )
+                            )
+                        }
+                    }
                     val (updatedRow, rolledBackSlot) = ScheduleCalculator.rollbackOnDelete(
                         mode.row,
                         mode.activeSlot
@@ -296,6 +307,14 @@ private fun TimemarkAppRoot() {
             onPhotoCaptured = { stampedBitmap, originalBitmap, presetDateTime ->
                 when (mode) {
                     is CameraMode.Scheduled -> {
+                        val currentPhoto = mode.row.photoFor(mode.activeSlot)
+                        val slotWasEmpty = currentPhoto == null
+                        val sharedJustTaken = slotWasEmpty &&
+                            ScheduleCalculator.usesSharedPhotos(mode.row.assetId) &&
+                            ScheduleCalculator.isSharedSlot(mode.activeSlot)
+                        // File yang masih dipakai baris lain tidak boleh dihapus/timpa saat replace.
+                        val keepPrevious = currentPhoto != null &&
+                            ScheduleCalculator.isPhotoUsedElsewhere(session, mode.row.rowId, currentPhoto)
                         val savedPhoto = withContext(Dispatchers.IO) {
                             val saved = storageManager.saveScheduledPhoto(
                                 bitmap = stampedBitmap,
@@ -303,7 +322,8 @@ private fun TimemarkAppRoot() {
                                 row = mode.row,
                                 slot = mode.activeSlot,
                                 presetDateTime = presetDateTime,
-                                location = session.location
+                                location = session.location,
+                                deletePrevious = !keepPrevious
                             )
                             val originalUri = storageManager.saveOriginalPhoto(
                                 bitmap = originalBitmap,
@@ -314,18 +334,51 @@ private fun TimemarkAppRoot() {
                         }
                         stampedBitmap.recycle()
                         originalBitmap.recycle()
-                        val updatedPhotos = mode.row.photos.toMutableMap().apply {
-                            put(mode.activeSlot.name, savedPhoto)
-                        }
-                        val updatedRow = mode.row.copy(photos = updatedPhotos)
-                        val newRows = session.rows.map { if (it.rowId == updatedRow.rowId) updatedRow else it }
-                        updateSession(session.copy(rows = newRows))
-
-                        val total = updatedRow.totalSlotsCount()
-                        val msg = if (updatedRow.capturedCount() == total) {
-                            "$total/$total foto lengkap untuk ${updatedRow.labelName}!"
+                        val originalUri = savedPhoto.originalUri
+                        val candidateIds = if (sharedJustTaken) {
+                            ScheduleCalculator.spreadTargetRowIds(
+                                session, mode.row.rowId, mode.activeSlot
+                            )
                         } else {
-                            "Foto ${mode.activeSlot.label} (+ Asli) tersimpan. Pilih kolom berikutnya."
+                            emptyList()
+                        }
+                        val targets = if (originalUri != null) {
+                            candidateIds.mapNotNull { id -> session.rows.firstOrNull { it.rowId == id } }
+                        } else {
+                            emptyList()
+                        }
+                        val spreadPhotos = if (targets.isNotEmpty() && originalUri != null) {
+                            withContext(Dispatchers.IO) {
+                                storageManager.stampForRows(
+                                    originalUri = originalUri,
+                                    workDateIso = session.workDateIso,
+                                    slot = mode.activeSlot,
+                                    targets = targets,
+                                    location = session.location,
+                                    config = session.watermarkConfig
+                                )
+                            }
+                        } else {
+                            emptyMap()
+                        }
+                        val failedCount = candidateIds.size - spreadPhotos.size
+                        val nextSession = ScheduleCalculator.applySlotCapture(
+                            session, mode.row.rowId, mode.activeSlot, savedPhoto, spreadPhotos
+                        )
+                        updateSession(nextSession)
+
+                        focusRowId = ScheduleCalculator.focusRowAfterCapture(mode.row)
+                        val displayRow = nextSession.rows.first { it.rowId == mode.row.rowId }
+                        val total = displayRow.totalSlotsCount()
+                        val msg = when {
+                            displayRow.capturedCount() == total ->
+                                "$total/$total foto lengkap untuk ${displayRow.labelName}!"
+                            sharedJustTaken -> buildString {
+                                append("Foto ${mode.activeSlot.label} tersimpan di ${spreadPhotos.size + 1} baris ${displayRow.assetName}")
+                                if (failedCount > 0) append(" ($failedCount gagal)")
+                            }
+                            else ->
+                                "Foto ${mode.activeSlot.label} (+ Asli) tersimpan. Pilih kolom berikutnya."
                         }
                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                         activeCamera = null
@@ -451,6 +504,8 @@ private fun TimemarkAppRoot() {
 
                 MainTab.SCHEDULE -> ScheduleGridScreen(
                     session = session,
+                    focusRowId = focusRowId,
+                    onFocusConsumed = { focusRowId = null },
                     onPickWorkDate = { dateIso -> commitRows(session.rows, newWorkDateIso = dateIso) },
                     onPickGlobalStartTime = { startMin ->
                         commitRows(session.rows, globalStartMinuteOfDay = startMin)
@@ -480,6 +535,7 @@ private fun TimemarkAppRoot() {
                     },
                     onClearAllRows = {
                         // Reset Baris: hanya kosongkan daftar, semua foto tetap tersimpan.
+                        focusRowId = null
                         updateSession(session.copy(rows = emptyList()))
                     },
                     onOpenRowCamera = { row, slot ->
@@ -489,7 +545,16 @@ private fun TimemarkAppRoot() {
                         previewTarget = PreviewTarget.TimedSlot(row.rowId, slot)
                     },
                     onDeleteSlotDirect = { row, slot ->
-                        row.photoFor(slot)?.let { storageManager.deleteCapturedPhoto(it) }
+                        row.photoFor(slot)?.let { photo ->
+                            if (!ScheduleCalculator.isPhotoUsedElsewhere(session, row.rowId, photo)) {
+                                storageManager.deleteCapturedPhoto(
+                                    photo,
+                                    deleteOriginal = !ScheduleCalculator.isOriginalUsedElsewhere(
+                                        session, row.rowId, photo
+                                    )
+                                )
+                            }
+                        }
                         val (updatedRow, _) = ScheduleCalculator.rollbackOnDelete(row, slot)
                         val newRows = session.rows.map { if (it.rowId == updatedRow.rowId) updatedRow else it }
                         updateSession(session.copy(rows = newRows))
@@ -501,8 +566,21 @@ private fun TimemarkAppRoot() {
                     },
                     onEditRow = { row -> editingRow = row },
                     onDeleteRowDirect = { target ->
-                        target.photos.values.forEach { storageManager.deleteCapturedPhoto(it) }
-                        target.allInspectionPhotos().forEach { storageManager.deleteCapturedPhoto(it) }
+                        target.photos.values.forEach { photo ->
+                            if (!ScheduleCalculator.isPhotoUsedElsewhere(session, target.rowId, photo)) {
+                                storageManager.deleteCapturedPhoto(
+                                    photo,
+                                    deleteOriginal = !ScheduleCalculator.isOriginalUsedElsewhere(
+                                        session, target.rowId, photo
+                                    )
+                                )
+                            }
+                        }
+                        target.allInspectionPhotos().forEach { photo ->
+                            if (!ScheduleCalculator.isPhotoUsedElsewhere(session, target.rowId, photo)) {
+                                storageManager.deleteCapturedPhoto(photo)
+                            }
+                        }
                         val remaining = session.rows.filterNot { it.rowId == target.rowId }
                         commitRows(remaining)
                         Toast.makeText(context, "Baris ${target.labelName} & fotonya dihapus", Toast.LENGTH_SHORT).show()
@@ -526,7 +604,15 @@ private fun TimemarkAppRoot() {
                     onDeleteInspectionPhoto = { row, index ->
                         val list = row.allInspectionPhotos().toMutableList()
                         if (index in list.indices) {
-                            storageManager.deleteCapturedPhoto(list.removeAt(index))
+                            val photo = list.removeAt(index)
+                            if (!ScheduleCalculator.isPhotoUsedElsewhere(session, row.rowId, photo)) {
+                                storageManager.deleteCapturedPhoto(
+                                    photo,
+                                    deleteOriginal = !ScheduleCalculator.isOriginalUsedElsewhere(
+                                        session, row.rowId, photo
+                                    )
+                                )
+                            }
                         }
                         val cleanedPhotos = row.photos.toMutableMap().apply {
                             remove(PhotoSlot.INSPECTION.name)
@@ -645,8 +731,21 @@ private fun TimemarkAppRoot() {
                 editingRow = null
             },
             onDeleteRow = {
-                target.photos.values.forEach { storageManager.deleteCapturedPhoto(it) }
-                target.allInspectionPhotos().forEach { storageManager.deleteCapturedPhoto(it) }
+                target.photos.values.forEach { photo ->
+                    if (!ScheduleCalculator.isPhotoUsedElsewhere(session, target.rowId, photo)) {
+                        storageManager.deleteCapturedPhoto(
+                            photo,
+                            deleteOriginal = !ScheduleCalculator.isOriginalUsedElsewhere(
+                                session, target.rowId, photo
+                            )
+                        )
+                    }
+                }
+                target.allInspectionPhotos().forEach { photo ->
+                    if (!ScheduleCalculator.isPhotoUsedElsewhere(session, target.rowId, photo)) {
+                        storageManager.deleteCapturedPhoto(photo)
+                    }
+                }
                 val remaining = session.rows.filterNot { it.rowId == target.rowId }
                 commitRows(remaining)
                 editingRow = null
@@ -669,7 +768,14 @@ private fun TimemarkAppRoot() {
                         deleteButtonLabel = "Hapus & Rollback",
                         onDismiss = { previewTarget = null },
                         onDeleteAndRollback = {
-                            storageManager.deleteCapturedPhoto(photo)
+                            if (!ScheduleCalculator.isPhotoUsedElsewhere(session, row.rowId, photo)) {
+                                storageManager.deleteCapturedPhoto(
+                                    photo,
+                                    deleteOriginal = !ScheduleCalculator.isOriginalUsedElsewhere(
+                                        session, row.rowId, photo
+                                    )
+                                )
+                            }
                             val (updatedRow, rolledBackSlot) = ScheduleCalculator.rollbackOnDelete(row, target.slot)
                             val newRows = session.rows.map { if (it.rowId == updatedRow.rowId) updatedRow else it }
                             updateSession(session.copy(rows = newRows))
@@ -702,7 +808,14 @@ private fun TimemarkAppRoot() {
                         deleteButtonLabel = "Hapus Foto",
                         onDismiss = { previewTarget = null },
                         onDeleteAndRollback = {
-                            storageManager.deleteCapturedPhoto(photo)
+                            if (!ScheduleCalculator.isPhotoUsedElsewhere(session, row.rowId, photo)) {
+                                storageManager.deleteCapturedPhoto(
+                                    photo,
+                                    deleteOriginal = !ScheduleCalculator.isOriginalUsedElsewhere(
+                                        session, row.rowId, photo
+                                    )
+                                )
+                            }
                             val updatedList = list.toMutableList().apply { removeAt(target.index) }
                             val cleanedPhotos = row.photos.toMutableMap().apply {
                                 remove(PhotoSlot.INSPECTION.name)

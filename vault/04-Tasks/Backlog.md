@@ -3,7 +3,7 @@ title: Backlog Tugas Timemark
 tags:
   - tasks
   - backlog
-updated: 2026-11-12
+updated: 2026-11-21
 ---
 
 # Backlog Tugas Timemark
@@ -20,10 +20,17 @@ updated: 2026-11-12
 - [x] **Perbaikan *Crash* & Optimasi Performa:** normalisasi skema JSON `Gson` (`SessionStore.normalizeLoadedSession`), `ThumbnailCache` (`LruCache` ~16 MB + `Dispatchers.IO` + `RGB_565`), penyimpanan sesi asinkron, filter GPS `< 25 m`, dan `assembleRelease` dengan *debug signing*
 - [x] **Pembaruan UI v3 & `Foto Langsung`:** ubah teks `"Siap Foto"` → `"Ambil Foto"`, tombol hapus baris langsung di sebelah ikon pensil, dan mode kamera tertanam pada tab `Foto Langsung` dengan *tap-to-edit* Tanggal (tanpa jam), GPS/Alamat, serta Brand (`BrandEditDialog`)
 - [x] Verifikasi unit test (`ScheduleCalculatorTest`: 8/8 passed), build `assembleRelease`, instalasi, dan uji *cold start* (`PID: 17147`, tanpa crash) di perangkat Android (`192.168.0.4:38191`)- [x] **Aturan Jam Sesi Foto:** durasi total ÷ jumlah baris, Serat Optik 30 mnt/baris, wrap 06:00, grup boleh lewat 18:00, potong 24:00 (tanggal tetap), jumlah baris wajib, auto-scroll baris terbaru — [[03-Decisions/ADR-003-Aturan-Jam-Sesi-Foto]] (12/12 tes)
+- [x] **Foto slot 0%/100% per-slot (aset "1 foto untuk semua"):** foto 0% mengisi slot 0% kosong di semua baris aset sama; 100% terpisah; replace hanya baris terpilih; 50% & aset perRow selalu per baris; fokus grid ke baris sumber; tanpa `sharedPhotoMap` — [[03-Decisions/ADR-004-Foto-Bersama-Slot-0-100]] (23/23 tes)
+- [x] **Stempel jam per baris pada hasil sebar:** satu foto Asli di-decode sekali lalu di-render per `slotDateTime` baris; tiap baris punya `0.jpg`/`100.jpg` berjam sendiri; guard hapus diperluas ke `originalUri` agar Asli tidak terhapus; replace tetap lokal — [[03-Decisions/ADR-004-Foto-Bersama-Slot-0-100]] (25/25 tes)
+- [x] **Watermark tanpa box hitam di belakang tanggal:** hapus pill gelap di `WatermarkRenderer` & `WatermarkPreviewOverlay`; teks tanggal rata kiri dengan drop shadow yang sama seperti alamat; konsisten 1:1 preview vs JPEG final; tanpa toggle UI (Opsi 3, KISS/YAGNI)
 
 ## Berikutnya (Next / Uji Lapangan)
 
 - [ ] Uji lapangan aturan jam (skenario di `PROGRESS.md`)
+- [ ] Uji lapangan foto slot 0%/100% — sebar ke baris kosong, 100% terpisah, replace satu baris, hapus aman, aset perRow, dan fokus grid (skenario di `PROGRESS.md`)
+- [ ] Uji lapangan stempel per baris — mis. PDSE 5 baris: 0% = 06:00/06:15/06:30/06:45/07:00; cek galeri per folder & restamp setelah ubah jam (skenario di `PROGRESS.md`)
+- [ ] Uji visual watermark — pastikan tidak ada box hitam di preview kamera maupun JPEG, teks tanggal terbaca di latar terang, dan posisi preview = hasil foto
+- [x] Pasang APK debug ke HP — pair ulang `adb pair 100.86.70.83:42821`, perangkat `Infinix_X6815D` terhubung via mDNS, `adb install -r` sukses (`versionName 1.0.0`)
 - [ ] Uji pengambilan foto langsung (`0%`, `50%`, `100%`, `Pemeriksaan`) dan tab `Foto Langsung` (*tap-to-edit* tanggal/GPS/brand), *rollback* saat hapus foto, serta ekspor `.zip` di perangkat Android
 - [ ] Manajemen data dan *cache* aplikasi (ditunda sesuai arahan pengguna)
 - [ ] Penyesuaian tampilan atau penambahan fitur lanjutan (mis. integrasi langsung folder `BTP BD`/`BTP JAK` bila diperlukan)

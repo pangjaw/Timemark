@@ -34,23 +34,31 @@ class PhotoStorageManager(private val context: Context) {
         row: ScheduleRow,
         slot: PhotoSlot,
         presetDateTime: LocalDateTime,
-        location: LocationState
+        location: LocationState,
+        deletePrevious: Boolean = true
     ): CapturedSlotPhoto {
         val rowFolderName = buildRowFolderName(row)
         val relativeDir = "Pictures/Timemark/$workDateIso/$rowFolderName"
         val internalDir = File(context.filesDir, "photos/$workDateIso/$rowFolderName")
         internalDir.mkdirs()
 
-        // Remove any previous MediaStore entry for this slot before replacing
-        row.photoFor(slot)?.let { deleteCapturedPhoto(it) }
+        val previous = row.photoFor(slot)
+        if (deletePrevious && previous != null) deleteCapturedPhoto(previous)
 
-        val internalFile = File(internalDir, slot.fileName)
+        // File lama yang masih dipakai baris lain tidak boleh dihapus maupun ditimpa.
+        // Replace memakai nama unik agar baris lain tetap menunjuk file lama yang utuh.
+        val fileName = if (!deletePrevious && previous != null) {
+            nextAvailableSlotFileName(internalDir, slot.fileName)
+        } else {
+            slot.fileName
+        }
+        val internalFile = File(internalDir, fileName)
         writeJpegWithExif(bitmap, internalFile, presetDateTime, location)
 
         val mediaUri = publishToMediaStore(
             sourceFile = internalFile,
             relativePath = relativeDir,
-            displayName = slot.fileName
+            displayName = fileName
         )
 
         return CapturedSlotPhoto(
@@ -59,6 +67,65 @@ class PhotoStorageManager(private val context: Context) {
             capturedAtTimestamp = ScheduleCalculator.formatExifTimestamp(presetDateTime),
             stampedLocationText = location.formattedCoordinates()
         )
+    }
+
+    /** "0.jpg" → "0_2.jpg", "0_3.jpg", ... (dipakai saat replace foto yang masih shared). */
+    private fun nextAvailableSlotFileName(dir: File, base: String): String {
+        val name = base.substringBeforeLast('.', base)
+        val ext = base.substringAfterLast('.', "jpg")
+        var idx = 2
+        while (File(dir, "${name}_$idx.$ext").exists()) idx++
+        return "${name}_$idx.$ext"
+    }
+
+    /**
+     * Buat salinan foto Asli per baris target dengan stempel jam slot masing-masing.
+     * Bitmap Asli di-decode sekali lalu dipakai untuk semua baris. Baris yang gagal
+     * di-render tidak dimasukkan dalam hasil (slot tetap kosong).
+     * @return peta rowId → foto hasil stempel baris itu.
+     */
+    fun stampForRows(
+        originalUri: String,
+        workDateIso: String,
+        slot: PhotoSlot,
+        targets: List<ScheduleRow>,
+        location: LocationState,
+        config: WatermarkConfig
+    ): Map<String, CapturedSlotPhoto> {
+        val bitmap = readBitmap(originalUri) ?: return emptyMap()
+        val result = LinkedHashMap<String, CapturedSlotPhoto>()
+        try {
+            for (row in targets) {
+                val preset = ScheduleCalculator.slotDateTime(workDateIso, row, slot)
+                val stamped = runCatching {
+                    WatermarkRenderer.stampExisting(context, bitmap, preset, location, config)
+                }.getOrNull() ?: continue
+                try {
+                    val folderName = buildRowFolderName(row)
+                    val internalDir = File(context.filesDir, "photos/$workDateIso/$folderName")
+                    internalDir.mkdirs()
+                    val internalFile = File(internalDir, slot.fileName)
+                    writeJpegWithExif(stamped, internalFile, preset, location)
+                    val mediaUri = publishToMediaStore(
+                        sourceFile = internalFile,
+                        relativePath = "Pictures/Timemark/$workDateIso/$folderName",
+                        displayName = slot.fileName
+                    )
+                    result[row.rowId] = CapturedSlotPhoto(
+                        localPath = internalFile.absolutePath,
+                        mediaStoreUri = mediaUri?.toString(),
+                        capturedAtTimestamp = ScheduleCalculator.formatExifTimestamp(preset),
+                        stampedLocationText = location.formattedCoordinates(),
+                        originalUri = originalUri
+                    )
+                } finally {
+                    stamped.recycle()
+                }
+            }
+        } finally {
+            bitmap.recycle()
+        }
+        return result
     }
 
     fun saveInspectionPhoto(
@@ -163,12 +230,21 @@ class PhotoStorageManager(private val context: Context) {
         location: LocationState,
         config: WatermarkConfig
     ): Pair<List<ScheduleRow>, Int> {
+        // Foto yang dirujuk lebih dari satu baris tidak di-restamp: perubahan jam
+        // akan mengubah tampilan semua baris yang memakai file fisik yang sama.
+        val pathRowCounts = HashMap<String, Int>()
+        rows.forEach { row ->
+            (row.photos.values.map { it.localPath } + row.inspectionPhotos.map { it.localPath })
+                .distinct()
+                .forEach { path -> pathRowCounts[path] = (pathRowCounts[path] ?: 0) + 1 }
+        }
         var count = 0
         val updated = rows.map { row ->
             val photos = row.photos.toMutableMap()
             var changed = false
             PhotoSlot.ordered().forEach { slot ->
                 val photo = photos[slot.name] ?: return@forEach
+                if ((pathRowCounts[photo.localPath] ?: 0) > 1) return@forEach
                 val preset = ScheduleCalculator.slotDateTime(workDateIso, row, slot)
                 if (photo.capturedAtTimestamp == ScheduleCalculator.formatExifTimestamp(preset)) {
                     return@forEach
@@ -218,7 +294,7 @@ class PhotoStorageManager(private val context: Context) {
                     publishToMediaStore(
                         internalFile,
                         "Pictures/Timemark/$workDateIso/${buildRowFolderName(row)}",
-                        slot.fileName
+                        File(photo.localPath).name
                     )?.toString()
                 }
                 photo.copy(
@@ -244,7 +320,11 @@ class PhotoStorageManager(private val context: Context) {
         stream?.use { BitmapFactory.decodeStream(it) }
     }.getOrNull()
 
-    fun deleteCapturedPhoto(photo: CapturedSlotPhoto, deleteFromGallery: Boolean = true) {
+    fun deleteCapturedPhoto(
+        photo: CapturedSlotPhoto,
+        deleteFromGallery: Boolean = true,
+        deleteOriginal: Boolean = true
+    ) {
         runCatching {
             val file = File(photo.localPath)
             if (file.exists()) {
@@ -253,7 +333,10 @@ class PhotoStorageManager(private val context: Context) {
             if (deleteFromGallery) deleteIfEmpty(file.parentFile)
         }
         if (deleteFromGallery) {
-            listOfNotNull(photo.mediaStoreUri, photo.originalUri).forEach { uriStr ->
+            buildList {
+                photo.mediaStoreUri?.let { add(it) }
+                if (deleteOriginal) photo.originalUri?.let { add(it) }
+            }.forEach { uriStr ->
                 val galleryDir = galleryDirOf(uriStr)
                 runCatching {
                     context.contentResolver.delete(Uri.parse(uriStr), null, null)

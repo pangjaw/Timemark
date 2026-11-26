@@ -82,6 +82,8 @@ import java.io.File
 @Composable
 fun ScheduleGridScreen(
     session: SessionState,
+    focusRowId: String? = null,
+    onFocusConsumed: () -> Unit = {},
     onPickWorkDate: (String) -> Unit,
     onPickGlobalStartTime: (Int) -> Unit,
     onOpenAddRow: () -> Unit,
@@ -238,6 +240,14 @@ fun ScheduleGridScreen(
             LaunchedEffect(session.rows.size) {
                 if (session.rows.size > lastCount) listState.animateScrollToItem(session.rows.size - 1)
                 lastCount = session.rows.size
+            }
+            // Setelah foto slot bersama diambil, kembali ke baris tempat foto itu diambil.
+            LaunchedEffect(focusRowId) {
+                if (focusRowId != null) {
+                    val idx = session.rows.indexOfFirst { it.rowId == focusRowId }
+                    if (idx >= 0) listState.animateScrollToItem(idx)
+                    onFocusConsumed()
+                }
             }
             LazyColumn(
                 state = listState,
