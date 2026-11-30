@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -31,6 +33,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -82,6 +86,7 @@ import java.io.File
 @Composable
 fun ScheduleGridScreen(
     session: SessionState,
+    listState: LazyListState? = null,
     focusRowId: String? = null,
     onFocusConsumed: () -> Unit = {},
     onPickWorkDate: (String) -> Unit,
@@ -234,24 +239,31 @@ fun ScheduleGridScreen(
                 }
             }
         } else {
-            val listState = rememberLazyListState()
+            val listState = listState ?: rememberLazyListState()
             // Scroll ke baris terbaru hanya saat jumlah baris bertambah (bukan saat buka sesi/hapus).
             var lastCount by remember { mutableStateOf(session.rows.size) }
             LaunchedEffect(session.rows.size) {
                 if (session.rows.size > lastCount) listState.animateScrollToItem(session.rows.size - 1)
                 lastCount = session.rows.size
             }
-            // Setelah foto slot bersama diambil, kembali ke baris tempat foto itu diambil.
+            // Setelah foto diambil (semua aset/mode), kembali ke baris sumber bila belum terlihat.
             LaunchedEffect(focusRowId) {
                 if (focusRowId != null) {
                     val idx = session.rows.indexOfFirst { it.rowId == focusRowId }
-                    if (idx >= 0) listState.animateScrollToItem(idx)
+                    if (idx >= 0 && idx !in listState.layoutInfo.visibleItemsInfo.map { it.index }) {
+                        listState.animateScrollToItem(idx)
+                    }
                     onFocusConsumed()
                 }
             }
+            val railScope = rememberCoroutineScope()
+            Box(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
                 state = listState,
-                contentPadding = PaddingValues(12.dp),
+                contentPadding = PaddingValues(
+                    start = 12.dp, top = 12.dp, end = if (session.rows.size > 4) 40.dp else 12.dp,
+                    bottom = 12.dp
+                ),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
@@ -313,6 +325,67 @@ fun ScheduleGridScreen(
                         )
                     }
                 }
+            }
+            // Rail scroll di tepi kanan: tidak menyentuh kartu (swipe hapus) di tengah.
+            if (session.rows.size > 4) {
+                val visibleIndex = listState.firstVisibleItemIndex
+                val tooltip = "Baris ${visibleIndex + 1}/${session.rows.size}"
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 4.dp)
+                        .width(34.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    IconButton(onClick = {
+                        railScope.launch { listState.animateScrollToItem(0) }
+                    }, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Ke atas",
+                            tint = Color(0xFF94A3B8), modifier = Modifier.size(20.dp))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .height(120.dp)
+                            .width(26.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(Color(0x33111827))
+                            .pointerInput(session.rows.size) {
+                                detectVerticalDragGestures { change, dragAmount ->
+                                    change.consume()
+                                    railScope.launch {
+                                        val step = (dragAmount / 40f).roundToInt()
+                                        val target = (listState.firstVisibleItemIndex - step)
+                                            .coerceIn(0, session.rows.size - 1)
+                                        listState.scrollToItem(target)
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .offset(y = (visibleIndex.toFloat() /
+                                    (session.rows.size - 1).coerceAtLeast(1) * 100f).dp)
+                                .size(width = 22.dp, height = 14.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(TimemarkOrange.copy(alpha = 0.85f))
+                        )
+                        Text(tooltip, fontSize = 8.sp, color = Color(0xFF94A3B8),
+                            modifier = Modifier.padding(top = 4.dp))
+                    }
+                    IconButton(onClick = {
+                        railScope.launch {
+                            listState.animateScrollToItem(session.rows.size - 1)
+                        }
+                    }, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Ke bawah",
+                            tint = Color(0xFF94A3B8), modifier = Modifier.size(20.dp))
+                    }
+                }
+            }
             }
         }
     }
@@ -431,11 +504,14 @@ private fun ScheduleRowCard(
     val activeSlots = PhotoSlot.ordered()
     val inspectionList = row.allInspectionPhotos()
     val durMinutes = row.effectiveDurationMinutes()
-    val subtitle = if (row.isPerCore) {
-        "${row.assetName} (${row.coreCount} core × ${row.baseMinutes}m) · $durMinutes mnt"
-    } else {
-        "${row.assetName} · $durMinutes mnt" +
-            if (ScheduleCalculator.endMinuteOfDay(row) >= ScheduleCalculator.DAY_END_MINUTE) " · dipotong 23:59" else ""
+    val subtitle = remember(row.assetName, row.isPerCore, row.coreCount, row.baseMinutes, durMinutes,
+        row.startMinuteOfDay, row.durationMinutes) {
+        if (row.isPerCore) {
+            "${row.assetName} (${row.coreCount} core × ${row.baseMinutes}m) · $durMinutes mnt"
+        } else {
+            "${row.assetName} · $durMinutes mnt" +
+                if (ScheduleCalculator.endMinuteOfDay(row) >= ScheduleCalculator.DAY_END_MINUTE) " · dipotong 23:59" else ""
+        }
     }
 
     Column(
@@ -512,10 +588,13 @@ private fun ScheduleRowCard(
         ) {
             activeSlots.forEach { slot ->
                 val photo = row.photoFor(slot)
-                val slotTime = photo?.let { ScheduleCalculator.exifTimeHHmm(it.capturedAtTimestamp) }
-                    ?: ScheduleCalculator.formatTimeHHmm(
-                        ScheduleCalculator.slotDateTime(workDateIso, row, slot)
-                    )
+                val slotTime = remember(photo?.capturedAtTimestamp, workDateIso,
+                    row.startMinuteOfDay, row.durationMinutes, slot) {
+                    photo?.let { ScheduleCalculator.exifTimeHHmm(it.capturedAtTimestamp) }
+                        ?: ScheduleCalculator.formatTimeHHmm(
+                            ScheduleCalculator.slotDateTime(workDateIso, row, slot)
+                        )
+                }
                 val isNextTarget = !allDone && photo == null && slot == firstEmpty
 
                 SlotCell(
@@ -578,7 +657,10 @@ private fun ScheduleRowCard(
             ) {
                 if (inspectionList.isNotEmpty()) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        itemsIndexed(inspectionList) { index, photo ->
+                        itemsIndexed(
+                            items = inspectionList,
+                            key = { index, photo -> "${photo.localPath}_$index" }
+                        ) { index, photo ->
                             InspectionPhotoTile(
                                 indexOneBased = index + 1,
                                 photo = photo,
@@ -686,14 +768,18 @@ private fun SlotCell(
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val hasPhoto = photoPath != null && File(photoPath).exists()
+    val thumbnail = rememberAsyncBitmap(
+        photoPath,
+        maxDimensionPx = 160,
+        cacheKeyHint = timeLabel.hashCode().toLong()
+    )
+    // Tidak ada File.exists() di main thread; keberadaan foto dicerminkan oleh thumbnail.
+    val hasPhoto = photoPath != null && thumbnail != null
     val borderColor = when {
         isNextTarget -> TimemarkOrange
         hasPhoto -> TimemarkGreen.copy(alpha = 0.65f)
         else -> Color(0xFF334155)
     }
-
-    val thumbnail = rememberAsyncBitmap(photoPath, maxDimensionPx = 220)
 
     Column(
         modifier = modifier

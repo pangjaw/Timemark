@@ -71,7 +71,7 @@ object ScheduleCalculator {
      * Aset yang foto 0%/100%-nya selalu per baris. Terpisah dari [perRowAssetIds]
      * (durasi) agar perubahan kategori foto tidak mengubah jadwal.
      */
-    private val perRowPhotoAssetIds = setOf(2, 3, 6, 8, 9, 10, 11, 12, 15, 18, 37)
+    private val perRowPhotoAssetIds = setOf(2, 3, 6, 8, 9, 10, 11, 12, 15, 16, 18, 36)
 
     fun isDurationSplit(assetId: Int): Boolean = assetId !in perRowAssetIds
 
@@ -131,16 +131,17 @@ object ScheduleCalculator {
         return session.copy(rows = rows)
     }
 
-    /** True bila [photo] masih dirujuk baris lain, baik lewat file maupun foto Aslinya. */
+    /**
+     * True bila file [photo] masih dirujuk baris lain. Hanya `localPath` yang dicek:
+     * salinan hasil sebar punya `localPath` berbeda, jadi boleh dihapus. Foto Asli
+     * dilindungi terpisah oleh [isOriginalUsedElsewhere].
+     */
     fun isPhotoUsedElsewhere(
         session: SessionState,
         rowId: String,
         photo: CapturedSlotPhoto
     ): Boolean = session.rows.any { row ->
-        row.rowId != rowId && (
-            usesPhotoPath(row, photo.localPath) ||
-                (photo.originalUri != null && usesPhotoUri(row, photo.originalUri))
-            )
+        row.rowId != rowId && usesPhotoPath(row, photo.localPath)
     }
 
     /** True bila foto Asli [photo] masih dipakai baris lain. */

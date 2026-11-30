@@ -74,9 +74,22 @@ class PhotoStorageManager(private val context: Context) {
         val name = base.substringBeforeLast('.', base)
         val ext = base.substringAfterLast('.', "jpg")
         var idx = 2
-        while (File(dir, "${name}_$idx.$ext").exists()) idx++
+        while (File(dir, "${name}_$idx.$ext").exists() ||
+            mediaStoreEntryExists(dir, "${name}_$idx.$ext")
+        ) idx++
         return "${name}_$idx.$ext"
     }
+
+    /** Cek entri MediaStore yang sudah memakai nama file di folder ini (anti ` (1)`). */
+    private fun mediaStoreEntryExists(dir: File, displayName: String): Boolean = runCatching {
+        context.contentResolver.query(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            arrayOf(MediaStore.Images.Media._ID),
+            "${MediaStore.Images.Media.DISPLAY_NAME} = ? AND ${MediaStore.Images.Media.DATA} LIKE ?",
+            arrayOf(displayName, "%/${dir.name}/$displayName"),
+            null
+        )?.use { it.count > 0 } == true
+    }.getOrDefault(false)
 
     /**
      * Buat salinan foto Asli per baris target dengan stempel jam slot masing-masing.
@@ -167,9 +180,9 @@ class PhotoStorageManager(private val context: Context) {
 
     private fun nextAvailableInspectionFileName(dir: File): String {
         var idx = 1
-        while (File(dir, "pemeriksaan_$idx.jpg").exists()) {
-            idx++
-        }
+        while (File(dir, "pemeriksaan_$idx.jpg").exists() ||
+            mediaStoreEntryExists(dir, "pemeriksaan_$idx.jpg")
+        ) idx++
         return "pemeriksaan_$idx.jpg"
     }
 
@@ -320,6 +333,80 @@ class PhotoStorageManager(private val context: Context) {
         stream?.use { BitmapFactory.decodeStream(it) }
     }.getOrNull()
 
+    /**
+     * Pindahkan file foto dari folder lama ke folder baru saat label/urutan baris
+     * berubah (edit/renumber). Mengembalikan baris dengan `localPath` & `mediaStoreUri`
+     * yang diperbarui. Aman untuk data lama: setiap operasi dibungkus runCatching.
+     */
+    fun relocateRowsIfFolderChanged(
+        workDateIso: String,
+        oldRows: List<ScheduleRow>,
+        newRows: List<ScheduleRow>
+    ): List<ScheduleRow> {
+        val oldById = oldRows.associateBy { it.rowId }
+        return newRows.map { newRow ->
+            val oldRow = oldById[newRow.rowId] ?: return@map newRow
+            val oldFolder = buildRowFolderName(oldRow)
+            val newFolder = buildRowFolderName(newRow)
+            if (oldFolder == newFolder) return@map newRow
+
+            val oldDir = File(context.filesDir, "photos/$workDateIso/$oldFolder")
+            val newDir = File(context.filesDir, "photos/$workDateIso/$newFolder").apply { mkdirs() }
+            val photos = newRow.photos.mapValues { (slotName, photo) ->
+                val fileName = File(photo.localPath).name
+                val source = File(oldDir, fileName).takeIf { it.exists() } ?: File(photo.localPath)
+                val dest = File(newDir, fileName)
+                runCatching {
+                    if (source.exists() && source.absolutePath != dest.absolutePath) {
+                        source.copyTo(dest, overwrite = true)
+                        source.delete()
+                    }
+                    photo.mediaStoreUri?.let { uriStr ->
+                        runCatching {
+                            val values = ContentValues().apply {
+                                put(
+                                    MediaStore.Images.Media.RELATIVE_PATH,
+                                    "Pictures/Timemark/$workDateIso/$newFolder"
+                                )
+                            }
+                            context.contentResolver.update(
+                                Uri.parse(uriStr), values, null, null
+                            )
+                        }
+                    }
+                }
+                photo.copy(localPath = dest.absolutePath)
+            }
+            val inspections = newRow.inspectionPhotos.map { photo ->
+                val fileName = File(photo.localPath).name
+                val source = File(oldDir, fileName).takeIf { it.exists() } ?: File(photo.localPath)
+                val dest = File(newDir, fileName)
+                runCatching {
+                    if (source.exists() && source.absolutePath != dest.absolutePath) {
+                        source.copyTo(dest, overwrite = true)
+                        source.delete()
+                    }
+                    photo.mediaStoreUri?.let { uriStr ->
+                        runCatching {
+                            val values = ContentValues().apply {
+                                put(
+                                    MediaStore.Images.Media.RELATIVE_PATH,
+                                    "Pictures/Timemark/$workDateIso/$newFolder"
+                                )
+                            }
+                            context.contentResolver.update(
+                                Uri.parse(uriStr), values, null, null
+                            )
+                        }
+                    }
+                }
+                photo.copy(localPath = dest.absolutePath)
+            }
+            runCatching { deleteIfEmpty(oldDir) }
+            newRow.copy(photos = photos, inspectionPhotos = inspections)
+        }
+    }
+
     fun deleteCapturedPhoto(
         photo: CapturedSlotPhoto,
         deleteFromGallery: Boolean = true,
@@ -465,6 +552,15 @@ class PhotoStorageManager(private val context: Context) {
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
             val resolver = context.contentResolver
+            // Bersihkan sisa entri lama (mis. dari Reset Baris) agar MediaStore tidak
+            // membuat nama duplikat "0 (1).jpg" saat insert dengan DISPLAY_NAME sama.
+            runCatching {
+                resolver.delete(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    "${MediaStore.Images.Media.DISPLAY_NAME} = ? AND ${MediaStore.Images.Media.RELATIVE_PATH} = ?",
+                    arrayOf(displayName, relativePath)
+                )
+            }
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                 ?: return null
             resolver.openOutputStream(uri)?.use { out ->

@@ -206,10 +206,10 @@ class ScheduleCalculatorTest {
 
     @Test
     fun `photo categories follow final shared versus per-row rule`() {
-        listOf(5, 7, 16, 17, 34, 35, 36).forEach {
+        listOf(5, 7, 17, 34, 35, 37).forEach {
             assertTrue("asset $it harus shared", ScheduleCalculator.usesSharedPhotos(it))
         }
-        listOf(2, 3, 6, 8, 9, 10, 11, 12, 15, 18, 37).forEach {
+        listOf(2, 3, 6, 8, 9, 10, 11, 12, 15, 16, 18, 36).forEach {
             assertTrue("asset $it harus per baris", !ScheduleCalculator.usesSharedPhotos(it))
         }
         assertTrue(ScheduleCalculator.isSharedSlot(PhotoSlot.ZERO))
@@ -365,11 +365,35 @@ class ScheduleCalculatorTest {
             row("p3", 5, 420).copy(photos = mapOf(PhotoSlot.ZERO.name to c))
         )
         val session = SessionState("2026-11-12", rows = rows)
-        assertTrue(ScheduleCalculator.isPhotoUsedElsewhere(session, "p1", a))   // lewat originalUri
+        // Salinan sebar punya localPath berbeda → file boleh dihapus; Asli tetap dilindungi.
+        assertTrue(!ScheduleCalculator.isPhotoUsedElsewhere(session, "p1", a))
         assertTrue(ScheduleCalculator.isOriginalUsedElsewhere(session, "p1", a))
         assertTrue(ScheduleCalculator.isOriginalUsedElsewhere(session, "p2", b))
         assertTrue(!ScheduleCalculator.isOriginalUsedElsewhere(session, "p3", c))
         assertTrue(!ScheduleCalculator.isPhotoUsedElsewhere(session, "p3", c))
+    }
+
+    @Test
+    fun `serat optik spreads while pintu perlintasan and PTPP stay per row`() {
+        val zero = stampedPhoto("zero")
+        val serat = SessionState("2026-11-12", rows = (1..2).map { row("s$it", 37, 30) })
+        assertEquals(
+            listOf("s2"),
+            ScheduleCalculator.spreadTargetRowIds(serat, "s1", PhotoSlot.ZERO)
+        )
+        val after = ScheduleCalculator.applySlotCapture(
+            serat, "s1", PhotoSlot.ZERO, zero, mapOf("s2" to stampedPhoto("zero-s2"))
+        )
+        assertEquals(2, after.rows.count { it.photoFor(PhotoSlot.ZERO) != null })
+
+        listOf(16, 36).forEach { assetId ->
+            val rows = (1..2).map { idx -> row("a$assetId-$idx", assetId, 45) }
+            val session = SessionState("2026-11-12", rows = rows)
+            assertTrue(
+                "asset $assetId harus per baris",
+                ScheduleCalculator.spreadTargetRowIds(session, rows.first().rowId, PhotoSlot.ZERO).isEmpty()
+            )
+        }
     }
 
     @Test

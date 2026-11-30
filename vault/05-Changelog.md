@@ -4,6 +4,39 @@
 
 ---
 
+## 2026-11-30 — Temuan lapangan: duplikat (1), folder label lama, fokus pemeriksaan/aset, aturan sebar Serat Optik & Pintu Perlintasan/PTPP (Tahap A: rencana)
+
+**Gejala/Permintaan (dari folder uji `tes\2026-11-30` & laporan tambahan):**
+1. Setelah memfoto `0/50/100` lalu dihapus dan difoto ulang, file lama di folder tidak terhapus melainkan muncul `0 (1).jpg` / `100 (1).jpg` (`35_Catu Daya #2`, `36_Catu Daya #3`, `20–23_PDSE`, `30–33 & 46–47_PTDS`).
+2. Foto `100.jpg`/`0.jpg` tersimpan di folder lama (`09_Peraga Sinyal Elektrik #5` vs `#j22B`, `#6` vs `#j12B`, `#22` vs `#22A`, `#9`/`#12A` vs `#J12A`, `#10` vs `#J22A`).
+3. Scroll kembali ke baris setelah jepret tidak bekerja pada Foto Pemeriksaan maupun beberapa aset selain PDSE, PTLS, PTDS, Catu Daya.
+4. Foto `0%`/`100%` `Serat Optik` (`id 37`) perlu diduplikasi/disebar; `Pintu Perlintasan` (`id 16`) dan `PTPP` (`id 36`) tidak perlu diduplikasi.
+5. Scroll terasa lag saat baris > 20, dan perlu kontrol/tombol scroll di samping kanan agar tidak harus menggeser layar tengah.
+
+**Akar masalah:**
+1. `ScheduleCalculator.isPhotoUsedElsewhere` (`L135-144`) mengecek `originalUri`, sehingga pada aset sebar `0%`/`100%` yang berbagi `originalUri`, `if (!isPhotoUsedElsewhere)` di `MainActivity.kt` melewati `deleteCapturedPhoto` saat slot dihapus/diganti. Ditambah `publishToMediaStore` (`PhotoStorageManager.kt:460-476`) langsung `insert` tanpa menghapus entri `MediaStore` bentrok.
+2. Edit `labelName` (`MainActivity.kt:719-731`) & `rechainRows` (`ScheduleCalculator.kt:229`) tidak merelokasi file internal maupun `RELATIVE_PATH` MediaStore; `restampOne` (`L280-304`) menulis ke `localPath` lama.
+3. `listState` di `ScheduleGridScreen.kt:237` ter-dispose tiap kamera dibuka (`MainActivity.kt:246`), dan `CameraMode.Inspection` (`L386-430`) serta Back kamera tidak menyetel `focusRowId`; build terpasang di HP juga masih versi `2026-11-21`.
+4. `ScheduleCalculator.perRowPhotoAssetIds` (`L74`) masih memasukkan `37` dan belum memasukkan `16` & `36`.
+5. Lag scroll >20 baris (bukan crash): `SlotCell` (`ScheduleGridScreen.kt:689`) memanggil `File.exists()` dan `rememberAsyncBitmap` (`ThumbnailCache.kt:62`) memanggil `File.lastModified()` sinkron di main thread pada setiap item; `ThumbnailCache` (`L17-20, 47-55`) memakai `sizeOf` 4 byte/px untuk `RGB_565` & decode ~375px sehingga cache 16 MB terus *evict*; `ScheduleRowCard` menghitung ulang label tiap rekomposisi dan `LazyRow` (`L581`) tanpa `key`.
+
+**Rencana:** ubah `perRowPhotoAssetIds`, hapus cek `originalUri` di `isPhotoUsedElsewhere`, bersihkan entri MediaStore bentrok sebelum `insert`, tambah relokasi folder saat edit/renumber, hoist `scheduleListState` + set `focusRowId` di `Inspection`, hilangkan disk I/O sinkron di UI & naikkan `ThumbnailCache`, serta tambah rail scroll + tombol cepat `▲`/`▼` di sisi kanan `ScheduleGridScreen`. Detail: [PLAN.md](../PLAN.md), checklist: [PROGRESS.md](../PROGRESS.md).
+
+**Status (Tahap A):** analisa & rencana selesai, menunggu konfirmasi User. Kode produksi belum diubah.
+
+**Solusi (Tahap C — selesai 2026-11-30):**
+- `ScheduleCalculator`: `perRowPhotoAssetIds` = `{2,3,6,8,9,10,11,12,15,16,18,36}` (37 shared, 16/36 per baris); `isPhotoUsedElsewhere` hanya cek `localPath` (bukan `originalUri`), sehingga file foto benar-benar terhapus saat slot dihapus/diganti; Asli tetap dijaga `isOriginalUsedElsewhere`.
+- `PhotoStorageManager`: `publishToMediaStore` hapus entri bentrok sebelum `insert`; `nextAvailableSlotFileName` cek MediaStore; `relocateRowsIfFolderChanged` pindah file internal + `RELATIVE_PATH` saat label/urutan berubah (dipanggil `commitRows`).
+- `MainActivity`: semua hapus foto lewat `deletePhotoSafe` di `Dispatchers.IO`; `scheduleListState` di-hoist; `focusRowId` diset saat Inspection & Back kamera.
+- `ScheduleGridScreen`: scroll hanya bila baris belum terlihat; tanpa `File.exists()`/`lastModified()` sinkron; `remember` subtitle/slotTime; `key` stabil di `LazyRow`; rail drag + tombol ▲/▼ di tepi kanan (aktif >4 baris).
+- `ThumbnailCache`: 40 MB, `sizeOf` 2 byte/px (RGB_565), thumbnail 160 px, `cacheKeyHint` tanpa disk I/O di Composable.
+
+**File diubah:** `domain/ScheduleCalculator.kt`, `data/PhotoStorageManager.kt`, `data/ThumbnailCache.kt`, `MainActivity.kt`, `ui/ScheduleGridScreen.kt`, `test/.../ScheduleCalculatorTest.kt`, `vault/03-Decisions/ADR-004-Foto-Bersama-Slot-0-100.md`, `vault/01-Architecture/Overview.md`, `vault/04-Tasks/Backlog.md`, `PROGRESS.md`.
+
+**Verifikasi:** `gradlew.bat compileDebugKotlin`, `testDebugUnitTest` (25/25), `assembleDebug` → BUILD SUCCESSFUL. Build `testDebugUnitTest` sempat gagal "Unable to delete directory" → diatasi dengan `gradlew --stop` + hapus `build/test-results/testDebugUnitTest`. Belum dipasang ke HP; APK debug tersedia di root repo untuk dibagikan manual.
+
+---
+
 ## 2026-11-26 — Analisa menghilangkan box hitam di belakang tanggal watermark (Tahap A: rencana)
 
 **Permintaan:** analisa apakah tanggal baru bisa tidak memakai box hitam di belakangnya.

@@ -23,6 +23,9 @@ updated: 2026-11-21
 - [x] **Foto slot 0%/100% per-slot (aset "1 foto untuk semua"):** foto 0% mengisi slot 0% kosong di semua baris aset sama; 100% terpisah; replace hanya baris terpilih; 50% & aset perRow selalu per baris; fokus grid ke baris sumber; tanpa `sharedPhotoMap` — [[03-Decisions/ADR-004-Foto-Bersama-Slot-0-100]] (23/23 tes)
 - [x] **Stempel jam per baris pada hasil sebar:** satu foto Asli di-decode sekali lalu di-render per `slotDateTime` baris; tiap baris punya `0.jpg`/`100.jpg` berjam sendiri; guard hapus diperluas ke `originalUri` agar Asli tidak terhapus; replace tetap lokal — [[03-Decisions/ADR-004-Foto-Bersama-Slot-0-100]] (25/25 tes)
 - [x] **Watermark tanpa box hitam di belakang tanggal:** hapus pill gelap di `WatermarkRenderer` & `WatermarkPreviewOverlay`; teks tanggal rata kiri dengan drop shadow yang sama seperti alamat; konsisten 1:1 preview vs JPEG final; tanpa toggle UI (Opsi 3, KISS/YAGNI)
+- [x] **Bug lapangan 2026-11-30 — hapus bersih & relokasi folder:** `isPhotoUsedElsewhere` hanya cek `localPath` (hilangkan ` (1).jpg`), MediaStore dibersihkan sebelum insert, hapus di `Dispatchers.IO`, `relocateRowsIfFolderChanged` saat edit/renumber label — [[03-Decisions/ADR-004-Foto-Bersama-Slot-0-100]]
+- [x] **Aturan sebar direvisi:** Serat Optik (37) kini menyebar 0%/100%; Pintu Perlintasan (16) & PTPP (36) per baris — [[03-Decisions/ADR-004-Foto-Bersama-Slot-0-100]] (25/25 tes)
+- [x] **Fokus & scroll >20 baris:** `scheduleListState` di-hoist, fokus Inspection/Back, tanpa disk I/O sinkron di UI, `ThumbnailCache` 40 MB RGB_565, rail drag + tombol ▲/▼ di sisi kanan
 
 ## Berikutnya (Next / Uji Lapangan)
 
@@ -30,6 +33,7 @@ updated: 2026-11-21
 - [ ] Uji lapangan foto slot 0%/100% — sebar ke baris kosong, 100% terpisah, replace satu baris, hapus aman, aset perRow, dan fokus grid (skenario di `PROGRESS.md`)
 - [ ] Uji lapangan stempel per baris — mis. PDSE 5 baris: 0% = 06:00/06:15/06:30/06:45/07:00; cek galeri per folder & restamp setelah ubah jam (skenario di `PROGRESS.md`)
 - [ ] Uji visual watermark — pastikan tidak ada box hitam di preview kamera maupun JPEG, teks tanggal terbaca di latar terang, dan posisi preview = hasil foto
+- [ ] Uji lapangan bug 2026-11-30 — hapus/foto ulang tanpa ` (1).jpg`, edit label memindahkan foto ke folder baru, fokus Pemeriksaan & Back kamera, Serat Optik menyebar vs 16/36 per baris, scroll lancar >20 baris & rail kanan (skenario di `PROGRESS.md`)
 - [x] Pasang APK debug ke HP — pair ulang `adb pair 100.86.70.83:42821`, perangkat `Infinix_X6815D` terhubung via mDNS, `adb install -r` sukses (`versionName 1.0.0`)
 - [ ] Uji pengambilan foto langsung (`0%`, `50%`, `100%`, `Pemeriksaan`) dan tab `Foto Langsung` (*tap-to-edit* tanggal/GPS/brand), *rollback* saat hapus foto, serta ekspor `.zip` di perangkat Android
 - [ ] Manajemen data dan *cache* aplikasi (ditunda sesuai arahan pengguna)

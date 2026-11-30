@@ -1,5 +1,6 @@
 package com.sintelis.timemark.data
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.runtime.Composable
@@ -13,20 +14,26 @@ import java.io.File
 
 object ThumbnailCache {
 
-    // ~16 MB cache for decoded UI thumbnails and previews
-    private val cache = object : LruCache<String, ImageBitmap>(16 * 1024) {
+    // ~40 MB; RGB_565 = 2 byte/px (bukan 4), jadi hitungan KB yang benar.
+    private val maxKb = 40 * 1024
+    private val cache = object : LruCache<String, ImageBitmap>(maxKb) {
         override fun sizeOf(key: String, value: ImageBitmap): Int {
-            return (value.width * value.height * 4) / 1024
+            return (value.width * value.height * 2) / 1024
         }
     }
 
-    suspend fun load(path: String, maxDimensionPx: Int): ImageBitmap? {
+    /**
+     * Muat thumbnail di IO thread. `cacheKeyHint` dipakai Composable untuk menandai
+     * perubahan file (stamp ulang) tanpa memanggil `File.lastModified()` di main thread.
+     */
+    suspend fun load(path: String, maxDimensionPx: Int, cacheKeyHint: Long = 0L): ImageBitmap? {
         if (path.isBlank()) return null
         return withContext(Dispatchers.IO) {
             val file = File(path)
             if (!file.exists()) return@withContext null
 
-            val key = "$path:${file.lastModified()}:$maxDimensionPx"
+            val version = if (cacheKeyHint != 0L) cacheKeyHint else file.lastModified()
+            val key = "$path:$version:$maxDimensionPx"
             cache.get(key)?.let { return@withContext it }
 
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -35,7 +42,7 @@ object ThumbnailCache {
 
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = sampleSize
-                inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+                inPreferredConfig = Bitmap.Config.RGB_565
             }
             val decoded = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return@withContext null
             val imageBitmap = decoded.asImageBitmap()
@@ -56,12 +63,20 @@ object ThumbnailCache {
     }
 }
 
+/**
+ * @param cacheKeyHint versi file (mis. `capturedAtTimestamp.hashCode().toLong()`),
+ *   dihitung di luar Composable tanpa disk I/O.
+ */
 @Composable
-fun rememberAsyncBitmap(path: String?, maxDimensionPx: Int = 220): ImageBitmap? {
-    // lastModified ikut jadi key: file yang ditimpa (stamp ulang) langsung dimuat ulang.
-    val modified = path?.let { File(it).lastModified() }
-    val state by produceState<ImageBitmap?>(initialValue = null, path, maxDimensionPx, modified) {
-        value = if (path != null) ThumbnailCache.load(path, maxDimensionPx) else null
+fun rememberAsyncBitmap(
+    path: String?,
+    maxDimensionPx: Int = 160,
+    cacheKeyHint: Long = 0L
+): ImageBitmap? {
+    val state by produceState<ImageBitmap?>(
+        initialValue = null, path, maxDimensionPx, cacheKeyHint
+    ) {
+        value = if (path != null) ThumbnailCache.load(path, maxDimensionPx, cacheKeyHint) else null
     }
     return state
 }
