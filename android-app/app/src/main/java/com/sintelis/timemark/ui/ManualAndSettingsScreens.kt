@@ -171,6 +171,7 @@ fun SettingsScreen(
     isCustomCatalog: Boolean,
     onConfigChange: (WatermarkConfig) -> Unit,
     onOpenLocationEditor: () -> Unit,
+    onExportZipClick: () -> Unit,
     onImportCatalogClick: () -> Unit,
     onResetCatalogClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -253,6 +254,10 @@ fun SettingsScreen(
         }
 
         LocationSummaryCard(location = location, onEdit = onOpenLocationEditor)
+
+        OutlinedButton(onClick = onExportZipClick, modifier = Modifier.fillMaxWidth()) {
+            Text("Ekspor Jadwal (.zip)", fontSize = 13.sp)
+        }
 
         // Asset Catalog Info
         Column(

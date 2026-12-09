@@ -449,4 +449,13 @@ class ScheduleCalculatorTest {
         val parsed = Gson().fromJson(legacyJson, SessionState::class.java)
         assertTrue(parsed.rows.isEmpty())
     }
+
+    @Test
+    fun `rail drag up decreases index and drag down increases it with clamping`() {
+        assertEquals(7, ScheduleCalculator.scrollTargetForDrag(10, -120f, 40))
+        assertEquals(13, ScheduleCalculator.scrollTargetForDrag(10, 120f, 40))
+        assertEquals(0, ScheduleCalculator.scrollTargetForDrag(1, -400f, 40))
+        assertEquals(39, ScheduleCalculator.scrollTargetForDrag(38, 400f, 40))
+        assertEquals(10, ScheduleCalculator.scrollTargetForDrag(10, 0f, 40))
+    }
 }

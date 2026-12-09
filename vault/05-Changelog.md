@@ -4,6 +4,52 @@
 
 ---
 
+## 2026-12-09 — Scroll rail kaku karena snapping ke index baris (Tahap A: rencana)
+
+**Gejala:** scroll rail terasa kaku/tidak dinamis dan terpaku pada baris.
+
+**Akar masalah:** `ScheduleCalculator.scrollTargetForDrag` mengubah delta jari menjadi langkah bilangan bulat dengan skala tetap `40px/baris`; `ScheduleGridScreen` lalu memakai `scrollToItem(target)`, membuang `firstVisibleItemScrollOffset`. Kartu juga memiliki tinggi bervariasi.
+
+**Rencana:** drag kontinu dalam pixel memakai `scrollBy`/API Compose setara; thumb mengikuti offset kontinu dengan estimasi viewport/tinggi konten; uji kartu tinggi bervariasi dan daftar panjang. Detail: [PLAN.md](../PLAN.md), checklist: [PROGRESS.md](../PROGRESS.md).
+
+**Status:** Tahap A selesai, menunggu persetujuan User. Kode belum diubah.
+
+---
+
+## 2026-12-09 — Arah gesture scroll rail kanan & desain modern (Tahap B/C)
+
+**Solusi:** helper murni `ScheduleCalculator.scrollTargetForDrag` memetakan jari naik (delta negatif) ke index turun dan sebaliknya, dengan clamp `0..rowCount-1`; dipakai rail baru dan diuji unit. Rail lama (track 120dp + tooltip permanen) diganti floating fast-scroll pill: track setinggi viewport daftar (min 160dp), thumb proporsional `track/rowCount` min 28dp, chip `Baris n/m` hanya saat drag, panah ▲/▼ tetap, ZIP dipindah ke tab Pengaturan agar header grid ramping. Coroutine hanya dibuat saat target berubah; tidak ada I/O disk di Composable.
+
+**File diubah:** `ScheduleGridScreen.kt`, `ScheduleCalculator.kt`, `ScheduleCalculatorTest.kt`, `ManualAndSettingsScreens.kt`, `MainActivity.kt`.
+
+**Status:** `testDebugUnitTest` 27/27 passed, `assembleDebug` BUILD SUCCESSFUL, APK debug di root repo. Uji gesture di HP menyusul (T3).
+
+---
+
+## 2026-12-09 — Arah gesture scroll rail kanan & desain modern (Tahap A: rencana)
+
+**Permintaan:** gesture naik pada kontrol scroll kanan justru menggerakkan daftar ke bawah; User juga meminta tampilan kontrol yang lebih modern.
+
+**Akar masalah:** `ScheduleGridScreen.kt:354-363` mengurangi `step` dari `firstVisibleItemIndex`; tanda `-` membalik arah jari. Rail saat ini track 120dp dengan thumb offset tetap 100dp (`:347-378`), sehingga tidak proporsional dengan tinggi track/list.
+
+**Rencana:** betulkan mapping gesture, ganti rail dengan floating fast-scroll pill setinggi area daftar (thumb proporsional, chip posisi saat drag, panah cepat), hapus tombol ZIP di header, tanpa dependency baru. Detail: [PLAN.md](../PLAN.md), checklist: [PROGRESS.md](../PROGRESS.md).
+
+**Status:** Tahap A selesai; menunggu persetujuan User. Kode belum diubah.
+
+---
+
+## 2026-12-09 — Foto 0/100 hasil sebar tidak terganti pada baris bawah (Tahap A: rencana)
+
+**Gejala:** saat User mengganti foto 0/100 pada baris bawah yang menerima foto sebar, tampilan/data tetap menunjukkan foto salinan dari baris pertama.
+
+**Bukti awal:** `spreadTargetRowIds` menyebar hanya ke slot kosong; `applySlotCapture` mengganti hanya rowId terpilih; `saveScheduledPhoto` menggunakan nama unik jika file lama masih dirujuk. Thumbnail `SlotCell` memakai cache hint dari `timeLabel.hashCode()`, berpotensi sama saat foto diganti pada waktu jadwal yang sama. Akar masalah belum dipastikan; harus direproduksi dengan memeriksa state/path/mtime/hash.
+
+**Rencana:** reproduksi di HP, bedakan kegagalan menyimpan dari thumbnail stale, perbaiki minimum sesuai bukti, tambah regresi, lalu build/install debug setelah persetujuan. Detail: [PLAN.md](../PLAN.md), checklist: [PROGRESS.md](../PROGRESS.md).
+
+**Status:** Tahap A selesai, menunggu konfirmasi User. Kode produksi belum diubah.
+
+---
+
 ## 2026-11-30 — Temuan lapangan: duplikat (1), folder label lama, fokus pemeriksaan/aset, aturan sebar Serat Optik & Pintu Perlintasan/PTPP (Tahap A: rencana)
 
 **Gejala/Permintaan (dari folder uji `tes\2026-11-30` & laporan tambahan):**

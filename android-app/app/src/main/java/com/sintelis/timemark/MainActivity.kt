@@ -527,28 +527,6 @@ private fun TimemarkAppRoot() {
                         commitRows(session.rows, globalStartMinuteOfDay = startMin)
                     },
                     onOpenAddRow = { showAddRowDialog = true },
-                    onExportZip = {
-                        scope.launch {
-                            runCatching {
-                                val zipFile = withContext(Dispatchers.IO) {
-                                    storageManager.exportSessionZip(session)
-                                }
-                                val uri = FileProvider.getUriForFile(
-                                    context,
-                                    "${context.packageName}.fileprovider",
-                                    zipFile
-                                )
-                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "application/zip"
-                                    putExtra(Intent.EXTRA_STREAM, uri)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                                context.startActivity(Intent.createChooser(intent, "Bagikan ZIP Timemark"))
-                            }.onFailure { err ->
-                                Toast.makeText(context, "Gagal export ZIP: ${err.message}", Toast.LENGTH_LONG).show()
-                            }
-                        }
-                    },
                     onClearAllRows = {
                         // Reset Baris: hanya kosongkan daftar, semua foto tetap tersimpan.
                         focusRowId = null
@@ -625,6 +603,28 @@ private fun TimemarkAppRoot() {
                     isCustomCatalog = isCustomCatalog,
                     onConfigChange = { cfg -> updateSession(session.copy(watermarkConfig = cfg)) },
                     onOpenLocationEditor = { showLocationDialog = true },
+                    onExportZipClick = {
+                        scope.launch {
+                            runCatching {
+                                val zipFile = withContext(Dispatchers.IO) {
+                                    storageManager.exportSessionZip(session)
+                                }
+                                val uri = FileProvider.getUriForFile(
+                                    context,
+                                    "${context.packageName}.fileprovider",
+                                    zipFile
+                                )
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "application/zip"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(intent, "Bagikan ZIP Timemark"))
+                            }.onFailure { err ->
+                                Toast.makeText(context, "Gagal export ZIP: ${err.message}", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
                     onImportCatalogClick = { jsonImportLauncher.launch(arrayOf("application/json", "*/*")) },
                     onResetCatalogClick = {
                         catalog = catalogRepo.resetToBundled()

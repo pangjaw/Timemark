@@ -32,7 +32,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.CameraAlt
@@ -92,7 +91,6 @@ fun ScheduleGridScreen(
     onPickWorkDate: (String) -> Unit,
     onPickGlobalStartTime: (Int) -> Unit,
     onOpenAddRow: () -> Unit,
-    onExportZip: () -> Unit,
     onClearAllRows: () -> Unit,
     onOpenRowCamera: (row: ScheduleRow, slot: PhotoSlot) -> Unit,
     onOpenCellPreview: (row: ScheduleRow, slot: PhotoSlot) -> Unit,
@@ -181,30 +179,15 @@ fun ScheduleGridScreen(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Button(
+                onClick = onOpenAddRow,
+                colors = ButtonDefaults.buttonColors(containerColor = TimemarkOrange),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Button(
-                    onClick = onOpenAddRow,
-                    colors = ButtonDefaults.buttonColors(containerColor = TimemarkOrange),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Tambah Baris Aset", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                }
-
-                OutlinedButton(
-                    onClick = onExportZip,
-                    enabled = session.rows.any { it.capturedCount() > 0 },
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.Filled.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("ZIP", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                }
+                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Tambah Baris Aset", fontSize = 13.sp, fontWeight = FontWeight.Bold)
             }
         }
 
@@ -326,63 +309,84 @@ fun ScheduleGridScreen(
                     }
                 }
             }
-            // Rail scroll di tepi kanan: tidak menyentuh kartu (swipe hapus) di tengah.
+            // Floating fast-scroll pill: track mengikuti tinggi area daftar, thumb proporsional.
             if (session.rows.size > 4) {
+                val rowCount = session.rows.size
                 val visibleIndex = listState.firstVisibleItemIndex
-                val tooltip = "Baris ${visibleIndex + 1}/${session.rows.size}"
+                var dragging by remember { mutableStateOf(false) }
+                val density = LocalDensity.current
+                val trackHeightDp = with(density) {
+                    (listState.layoutInfo.viewportSize.height.toFloat() / density.density)
+                        .coerceAtLeast(160f).dp
+                }
+                val thumbHeightDp = (trackHeightDp / rowCount).coerceAtLeast(28.dp)
+                val thumbOffsetDp = (trackHeightDp - thumbHeightDp) *
+                    (visibleIndex.toFloat() / (rowCount - 1).coerceAtLeast(1))
+
                 Column(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
-                        .padding(end = 4.dp)
-                        .width(34.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+                        .padding(end = 6.dp)
+                        .width(28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     IconButton(onClick = {
                         railScope.launch { listState.animateScrollToItem(0) }
-                    }, modifier = Modifier.size(30.dp)) {
+                    }, modifier = Modifier.size(26.dp)) {
                         Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Ke atas",
-                            tint = Color(0xFF94A3B8), modifier = Modifier.size(20.dp))
+                            tint = Color(0xFF94A3B8), modifier = Modifier.size(18.dp))
                     }
                     Box(
                         modifier = Modifier
-                            .weight(1f, fill = false)
-                            .height(120.dp)
-                            .width(26.dp)
-                            .clip(RoundedCornerShape(13.dp))
+                            .height(trackHeightDp)
+                            .width(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
                             .background(Color(0x33111827))
-                            .pointerInput(session.rows.size) {
-                                detectVerticalDragGestures { change, dragAmount ->
+                            .pointerInput(rowCount) {
+                                detectVerticalDragGestures(
+                                    onDragStart = { dragging = true },
+                                    onDragEnd = { dragging = false },
+                                    onDragCancel = { dragging = false }
+                                ) { change, dragAmount ->
                                     change.consume()
-                                    railScope.launch {
-                                        val step = (dragAmount / 40f).roundToInt()
-                                        val target = (listState.firstVisibleItemIndex - step)
-                                            .coerceIn(0, session.rows.size - 1)
-                                        listState.scrollToItem(target)
+                                    val target = ScheduleCalculator.scrollTargetForDrag(
+                                        currentIndex = listState.firstVisibleItemIndex,
+                                        dragAmount = dragAmount,
+                                        rowCount = rowCount
+                                    )
+                                    if (target != listState.firstVisibleItemIndex) {
+                                        railScope.launch { listState.scrollToItem(target) }
                                     }
                                 }
-                            },
-                        contentAlignment = Alignment.Center
+                            }
                     ) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
-                                .offset(y = (visibleIndex.toFloat() /
-                                    (session.rows.size - 1).coerceAtLeast(1) * 100f).dp)
-                                .size(width = 22.dp, height = 14.dp)
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(TimemarkOrange.copy(alpha = 0.85f))
+                                .offset(y = thumbOffsetDp)
+                                .size(width = 8.dp, height = thumbHeightDp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (dragging) TimemarkOrange else TimemarkOrange.copy(alpha = 0.75f))
                         )
-                        Text(tooltip, fontSize = 8.sp, color = Color(0xFF94A3B8),
-                            modifier = Modifier.padding(top = 4.dp))
+                        if (dragging) {
+                            Text(
+                                "Baris ${visibleIndex + 1}/$rowCount",
+                                fontSize = 9.sp,
+                                color = Color.White,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = (-14).dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(TimemarkOrange)
+                                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                            )
+                        }
                     }
                     IconButton(onClick = {
-                        railScope.launch {
-                            listState.animateScrollToItem(session.rows.size - 1)
-                        }
-                    }, modifier = Modifier.size(30.dp)) {
+                        railScope.launch { listState.animateScrollToItem(rowCount - 1) }
+                    }, modifier = Modifier.size(26.dp)) {
                         Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Ke bawah",
-                            tint = Color(0xFF94A3B8), modifier = Modifier.size(20.dp))
+                            tint = Color(0xFF94A3B8), modifier = Modifier.size(18.dp))
                     }
                 }
             }

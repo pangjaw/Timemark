@@ -6,6 +6,7 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 object ScheduleCalculator {
@@ -318,5 +319,17 @@ object ScheduleCalculator {
             .replace(Regex("[\\\\/:*?\"<>|]"), "_")
             .replace(Regex("\\s+"), " ")
             .ifBlank { "Aset" }
+    }
+
+    /** Target indeks saat drag rail: jari naik (delta negatif) → index turun. */
+    fun scrollTargetForDrag(
+        currentIndex: Int,
+        dragAmount: Float,
+        rowCount: Int,
+        pixelsPerRow: Float = 40f
+    ): Int {
+        if (rowCount <= 0) return 0
+        val step = (dragAmount / pixelsPerRow).roundToInt()
+        return (currentIndex + step).coerceIn(0, rowCount - 1)
     }
 }
