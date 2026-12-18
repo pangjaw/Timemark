@@ -60,7 +60,7 @@ fun ManualSetupScreen(
     ) {
         Text("Set Manual & Preset Lokasi", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = Color.White)
         Text(
-            "Gunakan mode ini untuk mengambil foto tunggal dengan tanggal/jam bebas serta koordinat & alamat yang dapat dikunci manual.",
+            "Gunakan mode ini untuk mengambil foto tunggal dengan tanggal/jam bebas serta alamat yang dapat dipilih manual.",
             fontSize = 12.sp,
             color = Color(0xFF94A3B8)
         )
@@ -349,16 +349,18 @@ private fun LocationSummaryCard(
         ) {
             Text("Lokasi GPS & Alamat", fontWeight = FontWeight.Bold, color = Color.White)
             Text(
-                if (location.isManualLocked) "🔒 Terkunci Manual" else if (location.hasGpsFix) "📡 GPS Aktif" else "Default",
+                if (location.hasCoordinates) "GPS Aktif" else "Menunggu GPS",
                 fontSize = 12.sp,
-                color = if (location.isManualLocked) TimemarkGold else TimemarkGreen
+                color = if (location.hasCoordinates) TimemarkGreen else TimemarkGold
             )
         }
-        Text(location.formattedCoordinates(), fontSize = 12.sp, color = Color.White)
+        if (location.hasCoordinates) {
+            Text(location.formattedCoordinates(), fontSize = 12.sp, color = Color.White)
+        }
         Text(location.addressLine1, fontSize = 12.sp, color = Color(0xFF94A3B8))
         Text(location.addressLine2, fontSize = 12.sp, color = Color(0xFF94A3B8))
         OutlinedButton(onClick = onEdit, modifier = Modifier.fillMaxWidth()) {
-            Text("Edit / Kunci Lokasi Manual")
+            Text("Lokasi")
         }
     }
 }

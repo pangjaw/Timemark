@@ -27,15 +27,19 @@ updated: 2026-12-09
 - [x] **Aturan sebar direvisi:** Serat Optik (37) kini menyebar 0%/100%; Pintu Perlintasan (16) & PTPP (36) per baris — [[03-Decisions/ADR-004-Foto-Bersama-Slot-0-100]] (25/25 tes)
 - [x] **Fokus & scroll >20 baris:** `scheduleListState` di-hoist, fokus Inspection/Back, tanpa disk I/O sinkron di UI, `ThumbnailCache` 40 MB RGB_565, rail drag + tombol ▲/▼ di sisi kanan
 - [x] **Arah gesture & rail modern:** jari naik → index turun via `scrollTargetForDrag` (unit test), floating pill setinggi viewport dengan thumb proporsional & chip posisi saat drag; tombol ZIP pindah ke tab Pengaturan (ekspor tetap ada)
+- [x] **Rail scroll kontinu:** `dispatchRawDelta` proporsional `maxScroll/track` (tanpa snap per baris), thumb pakai `firstVisibleItemScrollOffset` + `viewport/content estimate` — [[05-Changelog]] (28/28 tes)
+- [x] Hapus kunci GPS aktif, migrasikan sesi lama, dan gunakan satu editor lokasi di kamera/Pengaturan — [[03-Decisions/ADR-005-GPS-Perangkat-dan-Editor-Lokasi]] (50 tes).
 
 ## Berikutnya (Next / Uji Lapangan)
 
+- [ ] Uji GPS T7c di dua titik sekitar 1 km: Jadwal 0/50/100, Pemeriksaan, Foto Langsung, EXIF, Asli, sebar, restamp, dan waktu preview/shutter. Skenario di [PROGRESS.md](../../PROGRESS.md).
 - [ ] Uji lapangan aturan jam (skenario di `PROGRESS.md`)
 - [ ] Uji lapangan foto slot 0%/100% — sebar ke baris kosong, 100% terpisah, replace satu baris, hapus aman, aset perRow, dan fokus grid (skenario di `PROGRESS.md`)
 - [ ] Uji lapangan stempel per baris — mis. PDSE 5 baris: 0% = 06:00/06:15/06:30/06:45/07:00; cek galeri per folder & restamp setelah ubah jam (skenario di `PROGRESS.md`)
 - [ ] Uji visual watermark — pastikan tidak ada box hitam di preview kamera maupun JPEG, teks tanggal terbaca di latar terang, dan posisi preview = hasil foto
 - [ ] Uji lapangan bug 2026-11-30 — hapus/foto ulang tanpa ` (1).jpg`, edit label memindahkan foto ke folder baru, fokus Pemeriksaan & Back kamera, Serat Optik menyebar vs 16/36 per baris, scroll lancar >20 baris & rail kanan (skenario di `PROGRESS.md`)
 - [ ] Uji gesture rail baru — geser naik → daftar naik, geser turun → daftar turun, batas baris pertama/terakhir, ▲/▼, chip posisi saat drag, daftar 5 vs 20+ baris, swipe-hapus/edit tidak tertutup rail; ekspor ZIP dari tab Pengaturan
+- [ ] Uji rail kontinu — drag pendek (sub-row) tidak boleh diam/snap, drag panjang, dua arah bergantian, kartu inspeksi tinggi berbeda, 20+ baris, batas atas/bawah, thumb mengikuti posisi saat scroll biasa
 - [x] Pasang APK debug ke HP — pair ulang `adb pair 100.86.70.83:42821`, perangkat `Infinix_X6815D` terhubung via mDNS, `adb install -r` sukses (`versionName 1.0.0`)
 - [ ] Uji pengambilan foto langsung (`0%`, `50%`, `100%`, `Pemeriksaan`) dan tab `Foto Langsung` (*tap-to-edit* tanggal/GPS/brand), *rollback* saat hapus foto, serta ekspor `.zip` di perangkat Android
 - [ ] Manajemen data dan *cache* aplikasi (ditunda sesuai arahan pengguna)

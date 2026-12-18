@@ -2,6 +2,7 @@ package com.sintelis.timemark.domain
 
 import com.google.gson.Gson
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -374,6 +375,73 @@ class ScheduleCalculatorTest {
     }
 
     @Test
+    fun `retaking one spread row keeps the shared Asli used by other rows`() {
+        val oldA = stampedPhoto("a", "2026:11:12 06:00:00", "asli-1")
+        val oldB = stampedPhoto("b", "2026:11:12 06:15:00", "asli-1")
+        var session = SessionState(
+            "2026-11-12",
+            rows = listOf(
+                row("p1", 5, 420).copy(photos = mapOf(PhotoSlot.ZERO.name to oldA)),
+                row("p2", 5, 420).copy(photos = mapOf(PhotoSlot.ZERO.name to oldB))
+            )
+        )
+        // Keputusan retake diambil sebelum state diganti: Asli masih dipakai p2.
+        assertTrue(ScheduleCalculator.isOriginalUsedElsewhere(session, "p1", oldA))
+        val newA = stampedPhoto("new", "2026:11:12 06:00:00", "asli-2")
+        session = ScheduleCalculator.applySlotCapture(session, "p1", PhotoSlot.ZERO, newA)
+        assertEquals(
+            "asli-1",
+            session.rows.first { it.rowId == "p2" }.photoFor(PhotoSlot.ZERO)?.originalUri
+        )
+        assertEquals(newA, session.rows.first { it.rowId == "p1" }.photoFor(PhotoSlot.ZERO))
+        assertTrue(!ScheduleCalculator.isOriginalUsedElsewhere(session, "p1", newA))
+    }
+
+    @Test
+    fun `retake at same path and slot time gets a new thumbnail cache key`() {
+        val path = "photos/2026-11-12/01_zp/0.jpg"
+        val before = CapturedSlotPhoto(path, null, "2026:11:12 06:00:00", "0,0", captureVersion = 100L)
+        val after = before.copy(captureVersion = 200L)
+        assertEquals(before.localPath, after.localPath)
+        assertEquals(before.capturedAtTimestamp, after.capturedAtTimestamp)
+        assertNotEquals(
+            thumbnailCacheKey(before.localPath, before.captureVersion, 160),
+            thumbnailCacheKey(after.localPath, after.captureVersion, 160)
+        )
+    }
+
+    @Test
+    fun `legacy photo without capture version falls back to zero hint`() {
+        val legacyJson = """
+            {
+              "workDateIso": "2026-11-12",
+              "rows": [
+                {
+                  "rowId": "r1",
+                  "orderNumber": 1,
+                  "assetId": 8,
+                  "assetName": "Axle Counter Siemens",
+                  "category": "Sinyal",
+                  "baseMinutes": 45,
+                  "labelName": "Axle Counter Siemens",
+                  "startMinuteOfDay": 480,
+                  "photos": {
+                    "ZERO": {
+                      "localPath": "legacy/0.jpg",
+                      "capturedAtTimestamp": "2026:11:12 08:00:00",
+                      "stampedLocationText": "0,0"
+                    }
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val photo = Gson().fromJson(legacyJson, SessionState::class.java)
+            .rows.first().photoFor(PhotoSlot.ZERO)!!
+        assertEquals(0L, photo.captureVersion)
+    }
+
+    @Test
     fun `serat optik spreads while pintu perlintasan and PTPP stay per row`() {
         val zero = stampedPhoto("zero")
         val serat = SessionState("2026-11-12", rows = (1..2).map { row("s$it", 37, 30) })
@@ -451,11 +519,19 @@ class ScheduleCalculatorTest {
     }
 
     @Test
-    fun `rail drag up decreases index and drag down increases it with clamping`() {
-        assertEquals(7, ScheduleCalculator.scrollTargetForDrag(10, -120f, 40))
-        assertEquals(13, ScheduleCalculator.scrollTargetForDrag(10, 120f, 40))
-        assertEquals(0, ScheduleCalculator.scrollTargetForDrag(1, -400f, 40))
-        assertEquals(39, ScheduleCalculator.scrollTargetForDrag(38, 400f, 40))
-        assertEquals(10, ScheduleCalculator.scrollTargetForDrag(10, 0f, 40))
+    fun `rail drag maps pointer delta proportionally to content scroll`() {
+        assertEquals(-300f, ScheduleCalculator.railScrollDeltaPx(-60f, 1000f, 200f))
+        assertEquals(300f, ScheduleCalculator.railScrollDeltaPx(60f, 1000f, 200f))
+        assertEquals(0f, ScheduleCalculator.railScrollDeltaPx(60f, 0f, 200f))
+        assertEquals(0f, ScheduleCalculator.railScrollDeltaPx(60f, 1000f, 0f))
+    }
+
+    @Test
+    fun `rail thumb tracks scroll offset continuously and stays clamped`() {
+        assertEquals(0.35f, ScheduleCalculator.railScrollFraction(1, 50, 300f, 1000f))
+        assertEquals(1f, ScheduleCalculator.railScrollFraction(20, 0, 300f, 1000f))
+        assertEquals(0f, ScheduleCalculator.railScrollFraction(0, 0, 300f, 0f))
+        assertEquals(0.2f, ScheduleCalculator.railThumbFraction(200, 1000f))
+        assertEquals(1f, ScheduleCalculator.railThumbFraction(200, 100f))
     }
 }

@@ -309,19 +309,32 @@ fun ScheduleGridScreen(
                     }
                 }
             }
-            // Floating fast-scroll pill: track mengikuti tinggi area daftar, thumb proporsional.
+            // Floating fast-scroll pill: drag kontinu dalam piksel, thumb ikut scroll offset.
             if (session.rows.size > 4) {
                 val rowCount = session.rows.size
-                val visibleIndex = listState.firstVisibleItemIndex
-                var dragging by remember { mutableStateOf(false) }
                 val density = LocalDensity.current
-                val trackHeightDp = with(density) {
-                    (listState.layoutInfo.viewportSize.height.toFloat() / density.density)
-                        .coerceAtLeast(160f).dp
+                val layoutInfo = listState.layoutInfo
+                val viewportPx = layoutInfo.viewportSize.height
+                val visible = layoutInfo.visibleItemsInfo
+                val averageItemPx = if (visible.isNotEmpty()) {
+                    visible.map { it.size }.average().toFloat()
+                } else {
+                    with(density) { 120.dp.toPx() }
                 }
-                val thumbHeightDp = (trackHeightDp / rowCount).coerceAtLeast(28.dp)
-                val thumbOffsetDp = (trackHeightDp - thumbHeightDp) *
-                    (visibleIndex.toFloat() / (rowCount - 1).coerceAtLeast(1))
+                val contentPx = averageItemPx * (rowCount + 1) // + item footer tambah baris
+                val maxScrollPx = (contentPx - viewportPx).coerceAtLeast(0f)
+                val trackPx = viewportPx.coerceAtLeast(1)
+                val trackHeightDp = with(density) { trackPx.toDp() }
+                val thumbFraction = ScheduleCalculator.railThumbFraction(viewportPx, contentPx)
+                val thumbHeightDp = (trackHeightDp * thumbFraction).coerceAtLeast(28.dp)
+                val scrollFraction = ScheduleCalculator.railScrollFraction(
+                    firstIndex = listState.firstVisibleItemIndex,
+                    scrollOffsetPx = listState.firstVisibleItemScrollOffset,
+                    averageItemHeightPx = averageItemPx,
+                    maxScrollPx = maxScrollPx
+                )
+                val thumbOffsetDp = (trackHeightDp - thumbHeightDp) * scrollFraction
+                var dragging by remember { mutableStateOf(false) }
 
                 Column(
                     modifier = Modifier
@@ -342,21 +355,19 @@ fun ScheduleGridScreen(
                             .width(8.dp)
                             .clip(RoundedCornerShape(4.dp))
                             .background(Color(0x33111827))
-                            .pointerInput(rowCount) {
+                            .pointerInput(rowCount, viewportPx, averageItemPx) {
                                 detectVerticalDragGestures(
                                     onDragStart = { dragging = true },
                                     onDragEnd = { dragging = false },
                                     onDragCancel = { dragging = false }
                                 ) { change, dragAmount ->
                                     change.consume()
-                                    val target = ScheduleCalculator.scrollTargetForDrag(
-                                        currentIndex = listState.firstVisibleItemIndex,
-                                        dragAmount = dragAmount,
-                                        rowCount = rowCount
+                                    val deltaPx = ScheduleCalculator.railScrollDeltaPx(
+                                        dragPx = dragAmount,
+                                        maxScrollPx = maxScrollPx,
+                                        trackHeightPx = trackPx.toFloat()
                                     )
-                                    if (target != listState.firstVisibleItemIndex) {
-                                        railScope.launch { listState.scrollToItem(target) }
-                                    }
+                                    if (deltaPx != 0f) listState.dispatchRawDelta(deltaPx)
                                 }
                             }
                     ) {
@@ -370,7 +381,7 @@ fun ScheduleGridScreen(
                         )
                         if (dragging) {
                             Text(
-                                "Baris ${visibleIndex + 1}/$rowCount",
+                                "Baris ${listState.firstVisibleItemIndex + 1}/$rowCount",
                                 fontSize = 9.sp,
                                 color = Color.White,
                                 modifier = Modifier
@@ -605,6 +616,7 @@ private fun ScheduleRowCard(
                     slot = slot,
                     timeLabel = slotTime,
                     photoPath = photo?.localPath,
+                    cacheKeyHint = photo?.captureVersion ?: 0L,
                     isNextTarget = isNextTarget,
                     compactMode = false,
                     onClick = { onClickCell(slot) },
@@ -709,7 +721,7 @@ private fun InspectionPhotoTile(
     onClick: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val thumbnail = rememberAsyncBitmap(photo.localPath, maxDimensionPx = 220)
+    val thumbnail = rememberAsyncBitmap(photo.localPath, maxDimensionPx = 220, cacheKeyHint = photo.captureVersion)
     Box(
         modifier = Modifier
             .size(84.dp)
@@ -766,6 +778,7 @@ private fun SlotCell(
     slot: PhotoSlot,
     timeLabel: String,
     photoPath: String?,
+    cacheKeyHint: Long,
     isNextTarget: Boolean,
     compactMode: Boolean,
     onClick: () -> Unit,
@@ -775,7 +788,7 @@ private fun SlotCell(
     val thumbnail = rememberAsyncBitmap(
         photoPath,
         maxDimensionPx = 160,
-        cacheKeyHint = timeLabel.hashCode().toLong()
+        cacheKeyHint = cacheKeyHint
     )
     // Tidak ada File.exists() di main thread; keberadaan foto dicerminkan oleh thumbnail.
     val hasPhoto = photoPath != null && thumbnail != null

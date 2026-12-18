@@ -52,7 +52,6 @@ import com.sintelis.timemark.data.rememberAsyncBitmap
 import com.sintelis.timemark.domain.AssetSpec
 import com.sintelis.timemark.domain.CapturedSlotPhoto
 import com.sintelis.timemark.domain.DateFormatStyle
-import com.sintelis.timemark.domain.LocationState
 import com.sintelis.timemark.domain.PhotoSlot
 import com.sintelis.timemark.domain.ScheduleCalculator
 import com.sintelis.timemark.domain.ScheduleRow
@@ -229,93 +228,6 @@ fun AddRowDialog(
 }
 
 @Composable
-fun LocationEditDialog(
-    initial: LocationState,
-    onRefreshGps: () -> Unit,
-    onDismiss: () -> Unit,
-    onSave: (LocationState) -> Unit
-) {
-    var latText by remember(initial) { mutableStateOf(String.format(java.util.Locale.US, "%.6f", initial.latitude)) }
-    var lngText by remember(initial) { mutableStateOf(String.format(java.util.Locale.US, "%.6f", initial.longitude)) }
-    var line1 by remember(initial) { mutableStateOf(initial.addressLine1) }
-    var line2 by remember(initial) { mutableStateOf(initial.addressLine2) }
-    var locked by remember(initial) { mutableStateOf(initial.isManualLocked) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Edit & Kunci Lokasi", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Kunci lokasi manual (abaikan GPS bergerak)", fontSize = 12.sp, modifier = Modifier.weight(1f))
-                    Switch(checked = locked, onCheckedChange = { locked = it })
-                }
-                OutlinedButton(
-                    onClick = onRefreshGps,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Ambil GPS Perangkat Sekarang")
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = latText,
-                        onValueChange = { latText = it },
-                        label = { Text("Latitude") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = lngText,
-                        onValueChange = { lngText = it },
-                        label = { Text("Longitude") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                OutlinedTextField(
-                    value = line1,
-                    onValueChange = { line1 = it },
-                    label = { Text("Alamat Baris 1") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = line2,
-                    onValueChange = { line2 = it },
-                    label = { Text("Alamat Baris 2") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            Button(onClick = {
-                val lat = latText.toDoubleOrNull() ?: initial.latitude
-                val lng = lngText.toDoubleOrNull() ?: initial.longitude
-                onSave(
-                    initial.copy(
-                        latitude = lat,
-                        longitude = lng,
-                        addressLine1 = line1.trim(),
-                        addressLine2 = line2.trim(),
-                        isManualLocked = locked
-                    )
-                )
-            }) {
-                Text("Simpan")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Tutup") }
-        }
-    )
-}
-
-@Composable
 fun RowEditDialog(
     row: ScheduleRow,
     onDismiss: () -> Unit,
@@ -404,7 +316,7 @@ fun PhotoPreviewDialog(
     onDeleteAndRollback: () -> Unit,
     onRetake: () -> Unit
 ) {
-    val bitmap = rememberAsyncBitmap(photo.localPath, maxDimensionPx = 1280)
+    val bitmap = rememberAsyncBitmap(photo.localPath, maxDimensionPx = 1280, cacheKeyHint = photo.captureVersion)
 
     Dialog(onDismissRequest = onDismiss) {
         Column(

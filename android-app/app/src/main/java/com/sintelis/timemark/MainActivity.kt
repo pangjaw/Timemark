@@ -3,7 +3,10 @@ package com.sintelis.timemark
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.Location
 import android.os.Bundle
+import android.os.SystemClock
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -27,35 +30,54 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.sintelis.timemark.data.AssetCatalogRepository
 import com.sintelis.timemark.data.PhotoStorageManager
 import com.sintelis.timemark.data.SessionStore
+import com.sintelis.timemark.data.WatermarkLogoStore
+import com.sintelis.timemark.domain.CameraLocationPolicy
 import com.sintelis.timemark.domain.PhotoSlot
+import com.sintelis.timemark.domain.SavedAddress
 import com.sintelis.timemark.domain.ScheduleCalculator
 import com.sintelis.timemark.domain.ScheduleRow
 import com.sintelis.timemark.domain.SessionState
 import com.sintelis.timemark.location.LocationController
 import com.sintelis.timemark.ui.AddRowDialog
+import com.sintelis.timemark.ui.AddressDraft
 import com.sintelis.timemark.ui.BrandEditDialog
 import com.sintelis.timemark.ui.CameraCaptureScreen
 import com.sintelis.timemark.ui.CameraMode
-import com.sintelis.timemark.ui.LocationEditDialog
+import com.sintelis.timemark.ui.LocationAvailability
 import com.sintelis.timemark.ui.PhotoPreviewDialog
 import com.sintelis.timemark.ui.RowEditDialog
 import com.sintelis.timemark.ui.ScheduleGridScreen
 import com.sintelis.timemark.ui.SettingsScreen
 import com.sintelis.timemark.ui.SurfaceDark
+import com.sintelis.timemark.ui.TemplateEditor
+import com.sintelis.timemark.ui.TemplateDraft
+import com.sintelis.timemark.ui.TemplatePage
 import com.sintelis.timemark.ui.TimemarkTheme
 import com.sintelis.timemark.ui.showAndroidDatePicker
 import com.sintelis.timemark.ui.showAndroidTimePicker
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -89,6 +111,7 @@ private sealed interface PreviewTarget {
 @Composable
 private fun TimemarkAppRoot() {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
     val catalogRepo = remember { AssetCatalogRepository(context) }
@@ -108,7 +131,21 @@ private fun TimemarkAppRoot() {
     val scheduleListState = rememberLazyListState()
 
     var showAddRowDialog by remember { mutableStateOf(false) }
-    var showLocationDialog by remember { mutableStateOf(false) }
+    var templateDraft by remember { mutableStateOf<TemplateDraft?>(null) }
+    var templatePage by remember { mutableStateOf(TemplatePage.OVERVIEW) }
+    var templateGeneration by remember { mutableStateOf(0) }
+    var loadingLogo by remember { mutableStateOf(false) }
+    var lastDeviceFix by remember { mutableStateOf<Location?>(null) }
+    var cameraOpenedAtNanos by remember { mutableStateOf<Long?>(null) }
+    var locationPermissionGranted by remember { mutableStateOf(locationController.hasLocationPermission()) }
+    var locationEnabledNow by remember { mutableStateOf(locationController.isLocationEnabled()) }
+    var locationApproximate by remember { mutableStateOf(locationController.isApproximateLocation()) }
+    val cameraActiveState = rememberUpdatedState(activeCamera != null || currentTab == MainTab.DIRECT)
+    var lastAddressAttempt by remember { mutableStateOf<Long?>(null) }
+    var resolvedAddressPoint by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var addressJob by remember { mutableStateOf<Job?>(null) }
+    var refreshJob by remember { mutableStateOf<Job?>(null) }
+    var refreshAfterPermission by remember { mutableStateOf(false) }
     var showBrandDialog by remember { mutableStateOf(false) }
     var editingRow by remember { mutableStateOf<ScheduleRow?>(null) }
     var previewTarget by remember { mutableStateOf<PreviewTarget?>(null) }
@@ -123,6 +160,65 @@ private fun TimemarkAppRoot() {
     fun updateSession(newState: SessionState) {
         session = newState
         sessionStore.save(newState)
+    }
+
+    fun refreshLocationFlags() {
+        locationPermissionGranted = locationController.hasLocationPermission()
+        locationEnabledNow = locationController.isLocationEnabled()
+        locationApproximate = locationController.isApproximateLocation()
+    }
+
+    fun openTemplateEditor(page: TemplatePage = TemplatePage.OVERVIEW) {
+        val location = session.location
+        templateDraft = TemplateDraft(
+            address = AddressDraft(
+                isManual = location.isAddressManual,
+                value = if (location.isAddressManual) SavedAddress(location.addressLine1, location.addressLine2) else SavedAddress("", ""),
+                visible = session.watermarkConfig.showAddress,
+                favorites = session.watermarkConfig.favoriteAddresses
+            ),
+            config = session.watermarkConfig
+        )
+        templateGeneration++
+        templatePage = page
+    }
+
+    fun updateDraftLogo(fileName: String?) {
+        val draft = templateDraft ?: return
+        val previous = draft.config.logoFileName
+        templateDraft = draft.copy(config = draft.config.copy(logoFileName = fileName, showLogo = true))
+        if (previous != null && previous != fileName && previous != session.watermarkConfig.logoFileName) {
+            WatermarkLogoStore.discard(context, previous)
+        }
+    }
+
+    fun closeTemplateEditor() {
+        val fileName = templateDraft?.config?.logoFileName
+        templateDraft = null
+        if (fileName != session.watermarkConfig.logoFileName) WatermarkLogoStore.discard(context, fileName)
+    }
+
+    val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null && templateDraft != null && !loadingLogo) {
+            val generation = templateGeneration
+            loadingLogo = true
+            scope.launch {
+                var imported: String? = null
+                try {
+                    withContext(Dispatchers.IO) { imported = WatermarkLogoStore.import(context, uri) }
+                    if (templateDraft != null && templateGeneration == generation) {
+                        updateDraftLogo(imported)
+                        imported = null
+                    }
+                } catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    Toast.makeText(context, "Gambar logo tidak dapat dibaca", Toast.LENGTH_SHORT).show()
+                } finally {
+                    withContext(NonCancellable + Dispatchers.IO) { WatermarkLogoStore.discard(context, imported) }
+                    loadingLogo = false
+                }
+            }
+        }
     }
 
     /** Hapus foto (internal + MediaStore) di IO thread tanpa menahan UI. Asli dijaga. */
@@ -162,12 +258,11 @@ private fun TimemarkAppRoot() {
                 storageManager.restampPhotosForSchedule(
                     workDateIso = newWorkDateIso,
                     rows = chained,
-                    location = base.location,
                     config = base.watermarkConfig
                 )
             }
             if (count > 0) {
-                updateSession(base.copy(rows = updatedRows))
+                updateSession(base.copy(rows = updatedRows, location = session.location, watermarkConfig = session.watermarkConfig))
                 Toast.makeText(
                     context,
                     "$count foto disesuaikan ke jam baru",
@@ -177,33 +272,97 @@ private fun TimemarkAppRoot() {
         }
     }
 
-    fun refreshLocationFromGps() {
-        locationController.startUpdates { lat, lng ->
-            val currentLoc = session.location
-            if (currentLoc.isManualLocked) return@startUpdates
-            val results = FloatArray(1)
-            android.location.Location.distanceBetween(
-                currentLoc.latitude,
-                currentLoc.longitude,
-                lat,
-                lng,
-                results
-            )
-            // Avoid recomposing UI & hitting Geocoder on sub-25m GPS jitter once a fix is present
-            if (currentLoc.hasGpsFix && results[0] < 25f) return@startUpdates
-
-            scope.launch {
-                val resolved = locationController.reverseGeocode(lat, lng)
-                session = session.copy(
-                    location = locationController.applyGpsFixIfUnlocked(
-                        current = session.location,
-                        lat = lat,
-                        lng = lng,
-                        resolvedAddress = resolved
-                    )
-                )
+    fun resolveAddress(lat: Double, lng: Double) {
+        addressJob?.cancel()
+        lastAddressAttempt = SystemClock.elapsedRealtime()
+        addressJob = scope.launch {
+            val resolved = locationController.reverseGeocode(lat, lng) ?: run {
+                delay(15_000L)
+                lastAddressAttempt = SystemClock.elapsedRealtime()
+                locationController.reverseGeocode(lat, lng)
+            } ?: return@launch
+            val latest = session.location
+            val matchesPoint = latest.latitude != null && latest.longitude != null &&
+                CameraLocationPolicy.distanceMeters(latest.latitude, latest.longitude, lat, lng) <
+                CameraLocationPolicy.ADDRESS_LOOKUP_DISTANCE_M
+            if (!latest.isAddressManual && matchesPoint) {
+                resolvedAddressPoint = lat to lng
+                session = session.copy(location = latest.copy(addressLine1 = resolved.first, addressLine2 = resolved.second))
             }
         }
+    }
+
+    fun applyDeviceFix(fix: Location, force: Boolean = false) {
+        val current = session.location
+        if (!fix.latitude.isFinite() || !fix.longitude.isFinite() ||
+            fix.latitude !in -90.0..90.0 || fix.longitude !in -180.0..180.0
+        ) return
+        if (fix.elapsedRealtimeNanos < (lastDeviceFix?.elapsedRealtimeNanos ?: 0L)) return
+        lastDeviceFix = fix
+        locationEnabledNow = true
+        val now = SystemClock.elapsedRealtime()
+        val canRetryAddress = current.addressLine1.isBlank() && current.addressLine2.isBlank() &&
+            addressJob?.isActive != true && (lastAddressAttempt?.let { now - it >= 15_000L } ?: true)
+        val result = CameraLocationPolicy.applyFix(
+            current = current,
+            latitude = fix.latitude,
+            longitude = fix.longitude,
+            accuracyMeters = fix.accuracy.takeIf { fix.hasAccuracy() },
+            addressPoint = resolvedAddressPoint,
+            canRetryAddress = canRetryAddress,
+            force = force
+        )
+        if (result.location == current && !result.resolveAddress) return
+        session = session.copy(location = result.location)
+        if (result.resolveAddress) resolveAddress(fix.latitude, fix.longitude)
+    }
+
+    fun locationUnavailable() {
+        addressJob?.cancel()
+        lastDeviceFix = null
+        lastAddressAttempt = null
+        refreshLocationFlags()
+        session = session.copy(location = session.location.withoutDeviceFix())
+    }
+
+    fun requestFreshFix() {
+        refreshJob?.cancel()
+        if (!locationController.isLocationEnabled()) {
+            locationUnavailable()
+            Toast.makeText(context, "Aktifkan lokasi perangkat", Toast.LENGTH_SHORT).show()
+            return
+        }
+        Toast.makeText(context, "Memperbarui GPS perangkat...", Toast.LENGTH_SHORT).show()
+        val requestedAtNanos = SystemClock.elapsedRealtimeNanos()
+        if (cameraActiveState.value) {
+            // Saat kamera aktif, listener kamera sudah berjalan; tunggu fix baru dari listener itu.
+            refreshJob = scope.launch {
+                try {
+                    val fresh = withTimeoutOrNull(20_000L) {
+                        snapshotFlow { lastDeviceFix?.elapsedRealtimeNanos ?: 0L }.first { it > requestedAtNanos }
+                    }
+                    if (fresh == null) {
+                        Toast.makeText(context, "GPS belum mendapatkan posisi baru", Toast.LENGTH_SHORT).show()
+                    }
+                } finally {
+                    if (refreshJob === coroutineContext[Job]) refreshJob = null
+                }
+            }
+            return
+        }
+        refreshJob = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val fix = locationController.requestFreshLocation()
+                if (fix != null) {
+                    applyDeviceFix(lastDeviceFix?.takeIf { it.elapsedRealtimeNanos > fix.elapsedRealtimeNanos } ?: fix, force = true)
+                } else {
+                    Toast.makeText(context, "GPS belum mendapatkan posisi baru", Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                if (refreshJob === coroutineContext[Job]) refreshJob = null
+            }
+        }
+        refreshJob?.start()
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -215,8 +374,27 @@ private fun TimemarkAppRoot() {
         val locGranted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
             locationController.hasLocationPermission()
-        if (locGranted) {
-            refreshLocationFromGps()
+        val shouldRefresh = refreshAfterPermission
+        refreshAfterPermission = false
+        refreshLocationFlags()
+            if (locGranted) {
+            if (cameraActiveState.value) {
+                cameraOpenedAtNanos = locationController.startCameraUpdates(::locationUnavailable) { applyDeviceFix(it) }
+            } else {
+                locationController.startUpdates(::locationUnavailable) { applyDeviceFix(it) }
+            }
+            if (shouldRefresh) requestFreshFix()
+        } else if (shouldRefresh) {
+            Toast.makeText(context, "Izin lokasi diperlukan untuk mengambil GPS", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun refreshLocationFromGps() {
+        if (locationController.hasLocationPermission()) {
+            requestFreshFix()
+        } else {
+            refreshAfterPermission = true
+            permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
         }
     }
 
@@ -234,7 +412,30 @@ private fun TimemarkAppRoot() {
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    refreshLocationFlags()
+                    if (!locationController.hasLocationPermission() || !locationController.isLocationEnabled()) {
+                        locationUnavailable()
+                    }
+                    if (cameraActiveState.value) {
+                        cameraOpenedAtNanos = locationController.startCameraUpdates(::locationUnavailable) { applyDeviceFix(it) }
+                    } else {
+                        locationController.startUpdates(::locationUnavailable) { applyDeviceFix(it) }
+                    }
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    locationController.stopUpdates()
+                    cameraOpenedAtNanos = null
+                    refreshJob?.cancel()
+                    addressJob?.cancel()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         val needed = buildList {
             if (!hasCameraPermission) add(Manifest.permission.CAMERA)
             if (!locationController.hasLocationPermission()) {
@@ -244,10 +445,34 @@ private fun TimemarkAppRoot() {
         }
         if (needed.isNotEmpty()) {
             permissionLauncher.launch(needed.toTypedArray())
-        } else {
-            refreshLocationFromGps()
         }
-        onDispose { locationController.stopUpdates() }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            locationController.stopUpdates()
+        }
+    }
+
+    val isCameraActive = activeCamera != null || currentTab == MainTab.DIRECT
+    DisposableEffect(isCameraActive) {
+        if (isCameraActive) {
+            refreshJob?.cancel()
+            cameraOpenedAtNanos = locationController.startCameraUpdates(::locationUnavailable) { applyDeviceFix(it) }
+        } else {
+            locationController.stopCameraUpdates()
+            cameraOpenedAtNanos = null
+        }
+        onDispose {
+            if (isCameraActive) {
+                locationController.stopCameraUpdates()
+                cameraOpenedAtNanos = null
+            }
+        }
+    }
+    val locationAvailability = when {
+        !locationPermissionGranted -> LocationAvailability.PERMISSION_DENIED
+        !locationEnabledNow -> LocationAvailability.DISABLED
+        locationApproximate -> LocationAvailability.APPROXIMATE
+        else -> LocationAvailability.NORMAL
     }
 
     BackHandler(enabled = activeCamera != null || currentTab != MainTab.SCHEDULE) {
@@ -260,7 +485,18 @@ private fun TimemarkAppRoot() {
 
     // Active full-screen camera mode (Scheduled / Inspection)
     val camTarget = activeCamera
+    val previewLocation = templateDraft?.applyTo(session.location) ?: session.location
+    val previewConfig = templateDraft?.applyTo(session.watermarkConfig) ?: session.watermarkConfig
+    val directDateIso = templateDraft?.directDate ?: session.manualDateIso
     val scheduledRow = camTarget?.rowId?.let { id -> session.rows.firstOrNull { it.rowId == id } }
+    val editedRows = templateDraft?.rowStartMinute?.let { minute ->
+        scheduledRow?.takeIf { !it.startTimeLocked || minute != it.startMinuteOfDay }?.let { row ->
+            session.rows.map { if (it.rowId == row.rowId) it.copy(startMinuteOfDay = minute, startTimeLocked = true) else it }
+        }
+    }
+    val previewRow = if (editedRows == null) scheduledRow else {
+        ScheduleCalculator.rechainRows(editedRows, session.globalStartMinuteOfDay).firstOrNull { it.rowId == camTarget?.rowId }
+    }
     if (camTarget != null && scheduledRow != null) {
         val mode = if (camTarget.isInspection) {
             CameraMode.Inspection(
@@ -271,16 +507,19 @@ private fun TimemarkAppRoot() {
         } else {
             CameraMode.Scheduled(
                 workDateIso = session.workDateIso,
-                row = scheduledRow,
+                row = checkNotNull(previewRow),
                 activeSlot = camTarget.slot
             )
         }
 
         CameraCaptureScreen(
             mode = mode,
-            location = session.location,
-            watermarkConfig = session.watermarkConfig,
+            location = previewLocation,
+            watermarkConfig = previewConfig,
             hasCameraPermission = hasCameraPermission,
+            latestFixElapsedNanos = lastDeviceFix?.elapsedRealtimeNanos,
+            cameraOpenedAtNanos = cameraOpenedAtNanos,
+            locationAvailability = locationAvailability,
             showBackButton = true,
             onRequestCameraPermission = {
                 permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
@@ -292,7 +531,10 @@ private fun TimemarkAppRoot() {
             onSelectScheduledSlot = { slot ->
                 activeCamera = camTarget.copy(slot = slot)
             },
-            onEditLocation = { showLocationDialog = true },
+            onEditAddress = { openTemplateEditor(TemplatePage.ADDRESS) },
+            onEditLogo = { openTemplateEditor(TemplatePage.LOGO) },
+            onEditTemplate = { openTemplateEditor() },
+            onEditDate = { openTemplateEditor(TemplatePage.DATE) },
             onEditTime = {
                 if (mode is CameraMode.Scheduled) {
                     editingRow = mode.row
@@ -318,9 +560,11 @@ private fun TimemarkAppRoot() {
                     ).show()
                 }
             },
-            onPhotoCaptured = { stampedBitmap, originalBitmap, presetDateTime ->
+            onPhotoCaptured = { stampedBitmap, originalBitmap, presetDateTime, capturedLocation ->
                 when (mode) {
                     is CameraMode.Scheduled -> {
+                        val handlerStartedAt = SystemClock.elapsedRealtimeNanos()
+                        val storageStartedAt = SystemClock.elapsedRealtimeNanos()
                         val currentPhoto = mode.row.photoFor(mode.activeSlot)
                         val slotWasEmpty = currentPhoto == null
                         val sharedJustTaken = slotWasEmpty &&
@@ -329,6 +573,9 @@ private fun TimemarkAppRoot() {
                         // File yang masih dipakai baris lain tidak boleh dihapus/timpa saat replace.
                         val keepPrevious = currentPhoto != null &&
                             ScheduleCalculator.isPhotoUsedElsewhere(session, mode.row.rowId, currentPhoto)
+                        // Asli shared (hasil sebar) tetap dipakai baris lain: jangan hapus.
+                        val keepOriginal = currentPhoto != null &&
+                            ScheduleCalculator.isOriginalUsedElsewhere(session, mode.row.rowId, currentPhoto)
                         val savedPhoto = withContext(Dispatchers.IO) {
                             val saved = storageManager.saveScheduledPhoto(
                                 bitmap = stampedBitmap,
@@ -336,16 +583,18 @@ private fun TimemarkAppRoot() {
                                 row = mode.row,
                                 slot = mode.activeSlot,
                                 presetDateTime = presetDateTime,
-                                location = session.location,
-                                deletePrevious = !keepPrevious
+                                location = capturedLocation,
+                                deletePrevious = !keepPrevious,
+                                deleteOriginalPrevious = !keepOriginal
                             )
                             val originalUri = storageManager.saveOriginalPhoto(
                                 bitmap = originalBitmap,
                                 presetDateTime = presetDateTime,
-                                location = session.location
+                                location = capturedLocation
                             )
                             saved.copy(originalUri = originalUri?.toString())
                         }
+                        val storageFinishedAt = SystemClock.elapsedRealtimeNanos()
                         stampedBitmap.recycle()
                         originalBitmap.recycle()
                         val originalUri = savedPhoto.originalUri
@@ -368,18 +617,22 @@ private fun TimemarkAppRoot() {
                                     workDateIso = session.workDateIso,
                                     slot = mode.activeSlot,
                                     targets = targets,
-                                    location = session.location,
+                                    location = capturedLocation,
                                     config = session.watermarkConfig
                                 )
                             }
                         } else {
                             emptyMap()
                         }
+                        val spreadFinishedAt = SystemClock.elapsedRealtimeNanos()
                         val failedCount = candidateIds.size - spreadPhotos.size
                         val nextSession = ScheduleCalculator.applySlotCapture(
                             session, mode.row.rowId, mode.activeSlot, savedPhoto, spreadPhotos
                         )
                         updateSession(nextSession)
+                        if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+                            Log.d("CaptureTiming", "storage_ms=${(storageFinishedAt - storageStartedAt) / 1_000_000} spread_ms=${(spreadFinishedAt - storageFinishedAt) / 1_000_000} candidates=${candidateIds.size} targets=${spreadPhotos.size} handler_ms=${(SystemClock.elapsedRealtimeNanos() - handlerStartedAt) / 1_000_000}")
+                        }
 
                         focusRowId = ScheduleCalculator.focusRowAfterCapture(mode.row)
                         val displayRow = nextSession.rows.first { it.rowId == mode.row.rowId }
@@ -407,12 +660,12 @@ private fun TimemarkAppRoot() {
                                 row = mode.row,
                                 existingToReplace = replaceTarget,
                                 presetDateTime = presetDateTime,
-                                location = session.location
+                                location = capturedLocation
                             )
                             storageManager.saveOriginalPhoto(
                                 bitmap = originalBitmap,
                                 presetDateTime = presetDateTime,
-                                location = session.location
+                                location = capturedLocation
                             )
                             saved
                         }
@@ -474,39 +727,40 @@ private fun TimemarkAppRoot() {
         ) { innerPadding ->
             when (currentTab) {
                 MainTab.DIRECT -> {
-                    val directDate = runCatching { LocalDate.parse(session.manualDateIso) }
+                    val directDate = runCatching { LocalDate.parse(directDateIso) }
                         .getOrElse { LocalDate.now() }
                     CameraCaptureScreen(
                         mode = CameraMode.Direct(LocalDateTime.of(directDate, LocalTime.NOON)),
-                        location = session.location,
-                        watermarkConfig = session.watermarkConfig,
+                        location = previewLocation,
+                        watermarkConfig = previewConfig,
                         hasCameraPermission = hasCameraPermission,
+                        latestFixElapsedNanos = lastDeviceFix?.elapsedRealtimeNanos,
+                        cameraOpenedAtNanos = cameraOpenedAtNanos,
+                        locationAvailability = locationAvailability,
                         showBackButton = false,
                         onRequestCameraPermission = {
                             permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
                         },
                         onBack = { currentTab = MainTab.SCHEDULE },
                         onSelectScheduledSlot = {},
-                        onEditLocation = { showLocationDialog = true },
+                        onEditAddress = { openTemplateEditor(TemplatePage.ADDRESS) },
+                        onEditLogo = { openTemplateEditor(TemplatePage.LOGO) },
+                        onEditTemplate = { openTemplateEditor() },
                         onEditTime = {},
-                        onEditDate = {
-                            showAndroidDatePicker(context, session.manualDateIso) { picked ->
-                                updateSession(session.copy(manualDateIso = picked))
-                            }
-                        },
+                        onEditDate = { openTemplateEditor(TemplatePage.DATE) },
                         onEditBrand = { showBrandDialog = true },
                         onDeleteActiveSlot = {},
-                        onPhotoCaptured = { stampedBitmap, originalBitmap, presetDateTime ->
+                        onPhotoCaptured = { stampedBitmap, originalBitmap, presetDateTime, capturedLocation ->
                             withContext(Dispatchers.IO) {
                                 storageManager.saveManualPhoto(
                                     bitmap = stampedBitmap,
                                     presetDateTime = presetDateTime,
-                                    location = session.location
+                                    location = capturedLocation
                                 )
                                 storageManager.saveOriginalPhoto(
                                     bitmap = originalBitmap,
                                     presetDateTime = presetDateTime,
-                                    location = session.location
+                                    location = capturedLocation
                                 )
                             }
                             stampedBitmap.recycle()
@@ -602,7 +856,7 @@ private fun TimemarkAppRoot() {
                     catalog = catalog,
                     isCustomCatalog = isCustomCatalog,
                     onConfigChange = { cfg -> updateSession(session.copy(watermarkConfig = cfg)) },
-                    onOpenLocationEditor = { showLocationDialog = true },
+                    onOpenLocationEditor = { openTemplateEditor(TemplatePage.ADDRESS) },
                     onExportZipClick = {
                         scope.launch {
                             runCatching {
@@ -678,18 +932,90 @@ private fun TimemarkAppRoot() {
         )
     }
 
-    if (showLocationDialog) {
-        LocationEditDialog(
-            initial = session.location,
-            onRefreshGps = {
-                updateSession(session.copy(location = session.location.copy(isManualLocked = false)))
-                refreshLocationFromGps()
-                Toast.makeText(context, "Memperbarui GPS perangkat...", Toast.LENGTH_SHORT).show()
+    templateDraft?.let { draft ->
+        val templateDate = when {
+            camTarget != null && previewRow != null -> ScheduleCalculator.slotDateTime(
+                session.workDateIso, previewRow, if (camTarget.isInspection) PhotoSlot.INSPECTION else camTarget.slot
+            )
+            else -> runCatching { LocalDate.parse(directDateIso) }.getOrElse { LocalDate.now() }.atStartOfDay()
+        }
+        val hasSlotTime = camTarget != null && !camTarget.isInspection && camTarget.slot.requiresTime
+        val dateSummary = if (hasSlotTime) {
+            ScheduleCalculator.formatWatermarkDateTime(templateDate, previewConfig.dateFormatStyle)
+        } else {
+            ScheduleCalculator.formatWatermarkDateOnly(templateDate, previewConfig.dateFormatStyle)
+        }
+        val pickTemplateDate: (() -> Unit)? = when {
+            camTarget == null && currentTab == MainTab.DIRECT -> ({
+                showAndroidDatePicker(context, directDateIso) { picked ->
+                    templateDraft = templateDraft?.copy(directDate = picked)
+                }
+            })
+            hasSlotTime && previewRow != null -> ({
+                showAndroidTimePicker(context, previewRow.startMinuteOfDay) { picked ->
+                    templateDraft = templateDraft?.copy(rowStartMinute = picked)
+                }
+            })
+            else -> null
+        }
+        TemplateEditor(
+            draft = draft,
+            page = templatePage,
+            location = previewLocation,
+            deviceFix = lastDeviceFix,
+            locationAvailability = locationAvailability,
+            locationController = locationController,
+            refreshing = refreshJob != null,
+            onChange = { templateDraft = it },
+            onNavigate = { templatePage = it },
+            dateSummary = dateSummary,
+            datePickerLabel = if (hasSlotTime) "Ubah jam mulai baris" else "Ubah tanggal",
+            onPickDate = pickTemplateDate,
+            onPickLogo = { logoPicker.launch("image/*") },
+            onResetLogo = { updateDraftLogo(null) },
+            loadingLogo = loadingLogo,
+            onShare = {
+                val settings = JSONObject()
+                    .put("showLogo", previewConfig.showLogo)
+                    .put("showCoordinates", previewConfig.showGpsPill)
+                    .put("showDate", previewConfig.showDate)
+                    .put("showAddress", previewConfig.showAddress)
+                    .put("coordinateFormat", previewConfig.coordinateFormat.name)
+                    .put("accuracyUnit", previewConfig.accuracyUnit.name)
+                    .put("dateFormat", previewConfig.dateFormatStyle.name)
+                    .put("accentColor", previewConfig.accentColor.hex)
+                val share = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, "Setelan Template Timemark")
+                    putExtra(Intent.EXTRA_TEXT, settings.toString(2))
+                }
+                context.startActivity(Intent.createChooser(share, "Bagikan setelan template"))
             },
-            onDismiss = { showLocationDialog = false },
-            onSave = { updatedLoc ->
-                updateSession(session.copy(location = updatedLoc))
-                showLocationDialog = false
+            onRefreshGps = { refreshLocationFromGps() },
+            onDismiss = ::closeTemplateEditor,
+            onSave = {
+                val previousLocation = session.location
+                val address = draft.address
+                val cleaned = address.copy(value = SavedAddress(address.value.line1.trim(), address.value.line2.trim()))
+                val updatedLocation = draft.copy(address = cleaned).applyTo(previousLocation)
+                updateSession(session.copy(
+                    location = updatedLocation,
+                    watermarkConfig = draft.applyTo(session.watermarkConfig),
+                    manualDateIso = draft.directDate ?: session.manualDateIso
+                ))
+                templateDraft = null
+                if (editedRows != null) commitRows(editedRows)
+                val switchedToAutomatic = previousLocation.isAddressManual && !address.isManual
+                if (address.isManual) addressJob?.cancel()
+                if (switchedToAutomatic) {
+                    val lat = updatedLocation.latitude
+                    val lng = updatedLocation.longitude
+                    if (lat != null && lng != null && updatedLocation.hasCoordinates) {
+                        resolveAddress(lat, lng)
+                    } else {
+                        refreshLocationFromGps()
+                    }
+                }
             }
         )
     }

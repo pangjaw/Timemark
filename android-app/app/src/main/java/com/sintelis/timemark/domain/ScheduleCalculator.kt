@@ -6,7 +6,6 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 object ScheduleCalculator {
@@ -321,15 +320,34 @@ object ScheduleCalculator {
             .ifBlank { "Aset" }
     }
 
-    /** Target indeks saat drag rail: jari naik (delta negatif) → index turun. */
-    fun scrollTargetForDrag(
-        currentIndex: Int,
-        dragAmount: Float,
-        rowCount: Int,
-        pixelsPerRow: Float = 40f
-    ): Int {
-        if (rowCount <= 0) return 0
-        val step = (dragAmount / pixelsPerRow).roundToInt()
-        return (currentIndex + step).coerceIn(0, rowCount - 1)
+    /** Delta scroll piksel untuk drag rail: proporsional terhadap rentang konten/track. */
+    fun railScrollDeltaPx(
+        dragPx: Float,
+        maxScrollPx: Float,
+        trackHeightPx: Float
+    ): Float {
+        if (trackHeightPx <= 0f || maxScrollPx <= 0f) return 0f
+        return dragPx * (maxScrollPx / trackHeightPx)
+    }
+
+    /** Posisi fraksi thumb rail dari posisi scroll aktual (kontinu, bukan per index). */
+    fun railScrollFraction(
+        firstIndex: Int,
+        scrollOffsetPx: Int,
+        averageItemHeightPx: Float,
+        maxScrollPx: Float
+    ): Float {
+        if (maxScrollPx <= 0f || averageItemHeightPx <= 0f) return 0f
+        val scrolledPx = firstIndex * averageItemHeightPx + scrollOffsetPx
+        return (scrolledPx / maxScrollPx).coerceIn(0f, 1f)
+    }
+
+    /** Ukuran thumb relatif terhadap viewport; clamp ke minimum yang masih bisa disentuh. */
+    fun railThumbFraction(
+        viewportPx: Int,
+        contentHeightPx: Float
+    ): Float {
+        if (contentHeightPx <= 0f) return 1f
+        return (viewportPx.toFloat() / contentHeightPx).coerceIn(0.05f, 1f)
     }
 }

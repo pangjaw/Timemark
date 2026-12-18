@@ -1,6 +1,8 @@
 package com.sintelis.timemark.ui
 
 import android.graphics.Bitmap
+import android.os.SystemClock
+import android.util.Log
 import android.view.OrientationEventListener
 import android.widget.Toast
 import androidx.camera.core.CameraSelector
@@ -35,21 +37,26 @@ import androidx.compose.material.icons.filled.FlashAuto
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,17 +70,27 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.sintelis.timemark.camera.WatermarkRenderer
+import com.sintelis.timemark.domain.CameraLocationPolicy
 import com.sintelis.timemark.domain.LocationState
 import com.sintelis.timemark.domain.PhotoSlot
 import com.sintelis.timemark.domain.ScheduleCalculator
 import com.sintelis.timemark.domain.ScheduleRow
 import com.sintelis.timemark.domain.WatermarkConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.time.LocalDateTime
+
+enum class LocationAvailability {
+    NORMAL, PERMISSION_DENIED, DISABLED, APPROXIMATE
+}
 
 sealed interface CameraMode {
     data class Scheduled(
@@ -97,16 +114,26 @@ fun CameraCaptureScreen(
     location: LocationState,
     watermarkConfig: WatermarkConfig,
     hasCameraPermission: Boolean,
+    latestFixElapsedNanos: Long? = null,
+    cameraOpenedAtNanos: Long? = null,
+    locationAvailability: LocationAvailability = LocationAvailability.NORMAL,
     showBackButton: Boolean = true,
     onRequestCameraPermission: () -> Unit,
     onBack: () -> Unit,
     onSelectScheduledSlot: (PhotoSlot) -> Unit,
-    onEditLocation: () -> Unit,
+    onEditAddress: () -> Unit,
+    onEditLogo: () -> Unit,
+    onEditTemplate: () -> Unit,
     onEditTime: () -> Unit,
     onEditDate: (() -> Unit)? = null,
     onEditBrand: (() -> Unit)? = null,
     onDeleteActiveSlot: () -> Unit,
-    onPhotoCaptured: suspend (stampedBitmap: Bitmap, originalBitmap: Bitmap, presetDateTime: LocalDateTime) -> Unit,
+    onPhotoCaptured: suspend (
+        stampedBitmap: Bitmap,
+        originalBitmap: Bitmap,
+        presetDateTime: LocalDateTime,
+        capturedLocation: LocationState
+    ) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -200,6 +227,123 @@ fun CameraCaptureScreen(
         }
     }
 
+    val captureKey = when (mode) {
+        is CameraMode.Scheduled -> "${mode.workDateIso}:${mode.row.rowId}:${mode.activeSlot.name}"
+        is CameraMode.Inspection -> "${mode.workDateIso}:${mode.row.rowId}:${mode.photoIndex}"
+        is CameraMode.Direct -> mode.presetDateTime.toString()
+    }
+    val gpsRequest = remember(captureKey) { mutableStateOf<Any?>(null) }
+    var gpsWaitTimedOut by remember(captureKey) { mutableStateOf(false) }
+    val isWaitingForGps = gpsRequest.value != null
+    val currentLocation by rememberUpdatedState(location)
+    val currentFixNanos by rememberUpdatedState(latestFixElapsedNanos)
+    val currentOpenedNanos by rememberUpdatedState(cameraOpenedAtNanos)
+    val currentAvailability by rememberUpdatedState(locationAvailability)
+
+    val takePictureNow = rememberUpdatedState<(LocationState) -> Unit> { snapshotLocation ->
+        if (!isCapturing) {
+            isCapturing = true
+            val shutterAt = SystemClock.elapsedRealtimeNanos()
+            val tempFile = File(context.cacheDir, "capture_${System.currentTimeMillis()}.jpg")
+            val options = ImageCapture.OutputFileOptions.Builder(tempFile).build()
+            val capturedPreset = activePresetDateTime
+            val capturedConfig = watermarkConfig
+            val capturedIncludeTime = modeRequiresTime
+            val capturedTilt = bitmapTiltDegrees
+            imageCapture.takePicture(
+                options,
+                ContextCompat.getMainExecutor(context),
+                object : ImageCapture.OnImageSavedCallback {
+                    override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                        val fileReadyAt = SystemClock.elapsedRealtimeNanos()
+                        scope.launch {
+                            try {
+                                val result = withContext(Dispatchers.Default) {
+                                    WatermarkRenderer.decodeAndStamp(
+                                        context = context,
+                                        rawFile = tempFile,
+                                        presetDateTime = capturedPreset,
+                                        location = snapshotLocation,
+                                        config = capturedConfig,
+                                        squareCrop = true,
+                                        includeTime = capturedIncludeTime,
+                                        deviceTiltDegrees = capturedTilt
+                                    )
+                                }
+                                if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+                                    Log.d("CaptureTiming", "camera_ms=${(fileReadyAt - shutterAt) / 1_000_000} stamp_ms=${(SystemClock.elapsedRealtimeNanos() - fileReadyAt) / 1_000_000}")
+                                }
+                                onPhotoCaptured(result.stamped, result.original, capturedPreset, snapshotLocation)
+                            } catch (e: Exception) {
+                                Toast.makeText(
+                                    context,
+                                    "Gagal memproses foto: ${e.message}",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } finally {
+                                tempFile.delete()
+                                isCapturing = false
+                            }
+                        }
+                    }
+
+                    override fun onError(exception: ImageCaptureException) {
+                        tempFile.delete()
+                        isCapturing = false
+                        Toast.makeText(
+                            context,
+                            "Gagal mengambil foto: ${exception.message}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            )
+        }
+    }
+
+    fun cancelGpsRequest() {
+        gpsRequest.value = null
+        gpsWaitTimedOut = false
+    }
+
+    DisposableEffect(lifecycleOwner, captureKey) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) cancelGpsRequest()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            cancelGpsRequest()
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    fun beginGpsWait() {
+        gpsWaitTimedOut = false
+        gpsRequest.value = Any()
+    }
+
+    fun readySnapshot(): LocationState? {
+        val mayUseGps = currentAvailability == LocationAvailability.NORMAL ||
+            currentAvailability == LocationAvailability.APPROXIMATE
+        return CameraLocationPolicy.readySnapshot(
+            location = currentLocation,
+            fixElapsedNanos = currentFixNanos.takeIf { mayUseGps },
+            cameraOpenedAtNanos = currentOpenedNanos,
+            nowNanos = SystemClock.elapsedRealtimeNanos()
+        )
+    }
+
+    val request = gpsRequest.value
+    LaunchedEffect(captureKey, request) {
+        if (request == null) return@LaunchedEffect
+        val snapshot = withTimeoutOrNull(CameraLocationPolicy.SHUTTER_WAIT_MS) {
+            snapshotFlow { readySnapshot() }.filterNotNull().first()
+        }
+        if (gpsRequest.value !== request) return@LaunchedEffect
+        gpsRequest.value = null
+        if (snapshot == null) gpsWaitTimedOut = true else takePictureNow.value(snapshot)
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -223,7 +367,10 @@ fun CameraCaptureScreen(
                     modifier = Modifier.weight(1f)
                 ) {
                     if (showBackButton) {
-                        IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
+                        IconButton(onClick = {
+                            cancelGpsRequest()
+                            onBack()
+                        }, modifier = Modifier.size(36.dp)) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = "Kembali",
@@ -337,7 +484,10 @@ fun CameraCaptureScreen(
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(bg)
                                 .border(1.dp, border, RoundedCornerShape(10.dp))
-                                .clickable { onSelectScheduledSlot(slot) }
+                                .clickable {
+                                    if (slot != mode.activeSlot) cancelGpsRequest()
+                                    onSelectScheduledSlot(slot)
+                                }
                                 .padding(vertical = 7.dp, horizontal = 4.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -407,8 +557,10 @@ fun CameraCaptureScreen(
                             config = watermarkConfig,
                             slotBadgeText = badgeLabel,
                             includeTime = modeRequiresTime,
-                            onClickDate = if (mode is CameraMode.Direct) onEditDate else null,
-                            onClickLocation = onEditLocation,
+                            onClickDate = onEditDate,
+                            onClickLocation = onEditAddress,
+                            onClickAddress = onEditAddress,
+                            onClickLogo = onEditLogo,
                             onClickBrand = onEditBrand
                         )
                     }
@@ -424,6 +576,12 @@ fun CameraCaptureScreen(
                 .padding(horizontal = 16.dp, vertical = if (mode is CameraMode.Direct) 10.dp else 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            CameraUtilityButton(
+                icon = Icons.Filled.EditLocationAlt,
+                label = "Edit Template",
+                onClick = onEditTemplate,
+                modifier = Modifier.fillMaxWidth()
+            )
             if (mode !is CameraMode.Direct) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -431,8 +589,8 @@ fun CameraCaptureScreen(
                 ) {
                     CameraUtilityButton(
                         icon = Icons.Filled.EditLocationAlt,
-                        label = if (location.isManualLocked) "Lokasi 🔒" else "Edit Lokasi",
-                        onClick = onEditLocation,
+                        label = "Lokasi",
+                        onClick = onEditAddress,
                         modifier = Modifier.weight(1f)
                     )
                     CameraUtilityButton(
@@ -455,6 +613,25 @@ fun CameraCaptureScreen(
                         )
                     }
                 }
+            }
+
+            val statusMessage = when {
+                isWaitingForGps -> "Menunggu GPS…"
+                gpsWaitTimedOut -> "GPS belum tersedia"
+                locationAvailability == LocationAvailability.PERMISSION_DENIED ->
+                    "Izin lokasi ditolak — izinkan lokasi atau ambil foto tanpa GPS"
+                locationAvailability == LocationAvailability.DISABLED ->
+                    "Lokasi perangkat mati — aktifkan GPS"
+                locationAvailability == LocationAvailability.APPROXIMATE ->
+                    "Lokasi hanya perkiraan — izinkan lokasi presisi"
+                else -> null
+            }
+            if (statusMessage != null) {
+                Text(
+                    statusMessage,
+                    color = Color(0xFFFBBF24),
+                    fontSize = 12.sp
+                )
             }
 
             Row(
@@ -489,55 +666,14 @@ fun CameraCaptureScreen(
                         .size(72.dp)
                         .clip(CircleShape)
                         .border(4.dp, Color.White, CircleShape)
-                        .background(if (isCapturing) Color.Gray else TimemarkOrange)
-                        .clickable(enabled = hasCameraPermission && !isCapturing) {
-                            isCapturing = true
-                            val tempFile = File(context.cacheDir, "capture_${System.currentTimeMillis()}.jpg")
-                            val options = ImageCapture.OutputFileOptions.Builder(tempFile).build()
-                            imageCapture.takePicture(
-                                options,
-                                ContextCompat.getMainExecutor(context),
-                                object : ImageCapture.OnImageSavedCallback {
-                                    override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                                        scope.launch {
-                                            try {
-                                                val result = withContext(Dispatchers.Default) {
-                                                    WatermarkRenderer.decodeAndStamp(
-                                                        context = context,
-                                                        rawFile = tempFile,
-                                                        presetDateTime = activePresetDateTime,
-                                                        location = location,
-                                                        config = watermarkConfig,
-                                                        squareCrop = true,
-                                                        includeTime = modeRequiresTime,
-                                                        deviceTiltDegrees = bitmapTiltDegrees
-                                                    )
-                                                }
-                                                onPhotoCaptured(result.stamped, result.original, activePresetDateTime)
-                                            } catch (e: Exception) {
-                                                Toast.makeText(
-                                                    context,
-                                                    "Gagal memproses foto: ${e.message}",
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
-                                            } finally {
-                                                tempFile.delete()
-                                                isCapturing = false
-                                            }
-                                        }
-                                    }
-
-                                    override fun onError(exception: ImageCaptureException) {
-                                        tempFile.delete()
-                                        isCapturing = false
-                                        Toast.makeText(
-                                            context,
-                                            "Gagal mengambil foto: ${exception.message}",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                }
-                            )
+                        .background(if (isCapturing || isWaitingForGps) Color.Gray else TimemarkOrange)
+                        .clickable(enabled = hasCameraPermission && !isCapturing && !isWaitingForGps) {
+                            val ready = readySnapshot()
+                            if (ready != null) {
+                                takePictureNow.value(ready)
+                            } else {
+                                beginGpsWait()
+                            }
                         },
                     contentAlignment = Alignment.Center
                 ) {
@@ -549,7 +685,7 @@ fun CameraCaptureScreen(
                         )
                     } else {
                         Text(
-                            "FOTO",
+                            if (isWaitingForGps) "GPS" else "FOTO",
                             color = Color.White,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 13.sp
@@ -561,6 +697,28 @@ fun CameraCaptureScreen(
                 Box(modifier = Modifier.size(46.dp))
             }
         }
+    }
+
+    if (gpsWaitTimedOut) {
+        AlertDialog(
+            onDismissRequest = { cancelGpsRequest() },
+            title = { Text("GPS belum tersedia", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("Lokasi belum didapat dalam ${CameraLocationPolicy.SHUTTER_WAIT_MS / 1000} detik. Coba lagi, ambil foto tanpa GPS, atau batal.")
+            },
+            confirmButton = {
+                TextButton(onClick = { beginGpsWait() }) { Text("Coba lagi") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { cancelGpsRequest() }) { Text("Batal") }
+                    TextButton(onClick = {
+                        cancelGpsRequest()
+                        takePictureNow.value(CameraLocationPolicy.snapshotWithoutGps(location))
+                    }) { Text("Foto tanpa GPS") }
+                }
+            }
+        )
     }
 }
 

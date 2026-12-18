@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.sintelis.timemark.domain.thumbnailCacheKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -33,7 +34,7 @@ object ThumbnailCache {
             if (!file.exists()) return@withContext null
 
             val version = if (cacheKeyHint != 0L) cacheKeyHint else file.lastModified()
-            val key = "$path:$version:$maxDimensionPx"
+            val key = thumbnailCacheKey(path, version, maxDimensionPx)
             cache.get(key)?.let { return@withContext it }
 
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -64,8 +65,8 @@ object ThumbnailCache {
 }
 
 /**
- * @param cacheKeyHint versi file (mis. `capturedAtTimestamp.hashCode().toLong()`),
- *   dihitung di luar Composable tanpa disk I/O.
+ * @param cacheKeyHint versi file ([com.sintelis.timemark.domain.CapturedSlotPhoto.captureVersion]),
+ *   dihitung di luar Composable tanpa disk I/O. 0 = pakai `File.lastModified()`.
  */
 @Composable
 fun rememberAsyncBitmap(

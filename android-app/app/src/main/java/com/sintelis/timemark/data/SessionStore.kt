@@ -22,7 +22,7 @@ class SessionStore(context: Context) {
         return try {
             val raw = sessionFile.readText(Charsets.UTF_8)
             val loaded = gson.fromJson(raw, SessionState::class.java) ?: return defaultSession()
-            val normalized = normalizeLoadedSession(loaded)
+            val normalized = normalizeLoadedSession(loaded, LocalDate.now().toString())
             if (normalized != loaded) {
                 save(normalized)
             }
@@ -30,49 +30,6 @@ class SessionStore(context: Context) {
         } catch (_: Exception) {
             defaultSession()
         }
-    }
-
-    /**
-     * Guards against Gson's Unsafe deserialization leaving newly added Kotlin fields as null
-     * when upgrading from an older timemark_session.json schema.
-     */
-    @Suppress("USELESS_ELVIS")
-    private fun normalizeLoadedSession(loaded: SessionState): SessionState {
-        val safeConfig = loaded.watermarkConfig ?: com.sintelis.timemark.domain.WatermarkConfig()
-        val cleanedBrand = if (loaded.watermarkSchemaVersion < 2 && safeConfig.brandSubText == "Sintelis 1.21") {
-            ""
-        } else {
-            safeConfig.brandSubText ?: ""
-        }
-        val safeRows = (loaded.rows ?: emptyList()).map { row ->
-            row.copy(
-                photos = row.photos ?: emptyMap(),
-                inspectionPhotos = row.inspectionPhotos ?: emptyList()
-            )
-        }
-        val safeLocation = loaded.location ?: com.sintelis.timemark.domain.LocationState()
-        val today = LocalDate.now().toString()
-        // Hari baru (atau sesi lama tanpa penanda): tanggal & jam mulai ikut HP / 06:00.
-        // Foto yang sudah ada tidak di-stamp ulang (hanya jadwal yang dihitung ulang).
-        val newDay = loaded.lastOpenedIso != today
-        val startMin = if (newDay) ScheduleCalculator.WORK_START_MINUTE else loaded.globalStartMinuteOfDay
-        return loaded.copy(
-            workDateIso = if (newDay) today else (loaded.workDateIso ?: today),
-            globalStartMinuteOfDay = startMin,
-            lastOpenedIso = today,
-            rows = if (newDay) ScheduleCalculator.rechainRows(safeRows, startMin) else safeRows,
-            location = safeLocation.copy(
-                addressLine1 = safeLocation.addressLine1 ?: "Area Stasiun / Jalur KA",
-                addressLine2 = safeLocation.addressLine2 ?: "UPT Resor Sintelis 1.21 Bogor"
-            ),
-            watermarkConfig = safeConfig.copy(
-                brandTopText = safeConfig.brandTopText ?: "Timemark",
-                brandSubText = cleanedBrand,
-                dateFormatStyle = safeConfig.dateFormatStyle ?: com.sintelis.timemark.domain.DateFormatStyle.PILL_SHORT_MONTH
-            ),
-            manualDateIso = loaded.manualDateIso ?: (loaded.workDateIso ?: today),
-            watermarkSchemaVersion = 2
-        )
     }
 
     fun save(state: SessionState) {
@@ -99,4 +56,50 @@ class SessionStore(context: Context) {
             lastOpenedIso = today
         )
     }
+}
+
+/**
+ * Guards against Gson's Unsafe deserialization leaving newly added Kotlin fields as null
+ * when upgrading from an older timemark_session.json schema.
+ */
+@Suppress("USELESS_ELVIS")
+internal fun normalizeLoadedSession(loaded: SessionState, today: String): SessionState {
+    val safeConfig = loaded.watermarkConfig ?: com.sintelis.timemark.domain.WatermarkConfig()
+    val cleanedBrand = if (loaded.watermarkSchemaVersion < 2 && safeConfig.brandSubText == "Sintelis 1.21") {
+        ""
+    } else {
+        safeConfig.brandSubText ?: ""
+    }
+    val safeRows = (loaded.rows ?: emptyList()).map { row ->
+        row.copy(
+            photos = row.photos ?: emptyMap(),
+            inspectionPhotos = row.inspectionPhotos ?: emptyList()
+        )
+    }
+    val safeLocation = loaded.location ?: com.sintelis.timemark.domain.LocationState()
+    // Hari baru (atau sesi lama tanpa penanda): tanggal & jam mulai ikut HP / 06:00.
+    // Foto yang sudah ada tidak di-stamp ulang (hanya jadwal yang dihitung ulang).
+    val newDay = loaded.lastOpenedIso != today
+    val startMin = if (newDay) ScheduleCalculator.WORK_START_MINUTE else loaded.globalStartMinuteOfDay
+    return loaded.copy(
+        workDateIso = if (newDay) today else (loaded.workDateIso ?: today),
+        globalStartMinuteOfDay = startMin,
+        lastOpenedIso = today,
+        rows = if (newDay) ScheduleCalculator.rechainRows(safeRows, startMin) else safeRows,
+        location = safeLocation.copy(
+            addressLine1 = safeLocation.addressLine1.orEmpty(),
+            addressLine2 = safeLocation.addressLine2.orEmpty()
+        ).withoutDeviceFix(),
+        watermarkConfig = safeConfig.copy(
+            brandTopText = safeConfig.brandTopText ?: "Timemark",
+            brandSubText = cleanedBrand,
+            dateFormatStyle = safeConfig.dateFormatStyle ?: com.sintelis.timemark.domain.DateFormatStyle.PILL_SHORT_MONTH,
+            favoriteAddresses = safeConfig.favoriteAddresses.orEmpty(),
+            coordinateFormat = safeConfig.coordinateFormat ?: com.sintelis.timemark.domain.CoordinateFormat.DECIMAL_6,
+            accuracyUnit = safeConfig.accuracyUnit ?: com.sintelis.timemark.domain.AccuracyUnit.OFF,
+            accentColor = safeConfig.accentColor ?: com.sintelis.timemark.domain.WatermarkAccent.ORANGE
+        ),
+        manualDateIso = loaded.manualDateIso ?: (loaded.workDateIso ?: today),
+        watermarkSchemaVersion = 2
+    )
 }

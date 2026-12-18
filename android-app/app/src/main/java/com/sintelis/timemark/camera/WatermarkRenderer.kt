@@ -13,9 +13,13 @@ import android.graphics.Typeface
 import androidx.core.content.res.ResourcesCompat
 import androidx.exifinterface.media.ExifInterface
 import com.sintelis.timemark.R
+import com.sintelis.timemark.data.WatermarkLogoStore
 import com.sintelis.timemark.domain.LocationState
 import com.sintelis.timemark.domain.ScheduleCalculator
 import com.sintelis.timemark.domain.WatermarkConfig
+import com.sintelis.timemark.domain.WatermarkLogoGapFraction
+import com.sintelis.timemark.domain.WatermarkLogoSizeFraction
+import com.sintelis.timemark.domain.watermarkCoordinates
 import java.io.File
 import java.time.LocalDateTime
 import kotlin.math.min
@@ -92,7 +96,8 @@ object WatermarkRenderer {
             config = config,
             regularFace = regularFace,
             boldFace = boldFace,
-            includeTime = includeTime
+            includeTime = includeTime,
+            logo = if (config.showLogo) WatermarkLogoStore.load(context, config.logoFileName) else null
         )
         return StampedPhotoResult(stamped = mutable, original = orientedOriginal)
     }
@@ -121,7 +126,8 @@ object WatermarkRenderer {
             config = config,
             regularFace = regularFace,
             boldFace = boldFace,
-            includeTime = includeTime
+            includeTime = includeTime,
+            logo = if (config.showLogo) WatermarkLogoStore.load(context, config.logoFileName) else null
         )
         return mutable
     }
@@ -133,7 +139,8 @@ object WatermarkRenderer {
         config: WatermarkConfig,
         regularFace: Typeface = Typeface.create("sans-serif-condensed", Typeface.NORMAL),
         boldFace: Typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD),
-        includeTime: Boolean = true
+        includeTime: Boolean = true,
+        logo: Bitmap? = null
     ) {
         val canvas = Canvas(bitmap)
         val w = bitmap.width.toFloat()
@@ -142,10 +149,10 @@ object WatermarkRenderer {
         val margin = shortEdge * 0.032f
 
         // 1. Top-left GPS pill
-        if (config.showGpsPill) {
+        if (config.showGpsPill && location.hasCoordinates) {
             drawGpsPill(
                 canvas = canvas,
-                text = location.formattedCoordinates(),
+                text = location.watermarkCoordinates(config.coordinateFormat, config.accuracyUnit),
                 x = margin,
                 y = margin,
                 shortEdge = shortEdge,
@@ -161,15 +168,17 @@ object WatermarkRenderer {
         }
         drawBottomLeftBlock(
             canvas = canvas,
-            dateText = dateText,
-            line1 = location.addressLine1,
-            line2 = location.addressLine2,
+            dateText = if (config.showDate) dateText else "",
+            line1 = if (config.showAddress) location.addressLine1 else "",
+            line2 = if (config.showAddress) location.addressLine2 else "",
             margin = margin,
             canvasWidth = w,
             canvasHeight = h,
             shortEdge = shortEdge,
             regularFace = regularFace,
-            boldFace = boldFace
+            boldFace = boldFace,
+            logo = logo,
+            accent = config.accentColor.argb
         )
 
         // 3. Bottom-right customizable branding
@@ -261,7 +270,9 @@ object WatermarkRenderer {
         canvasHeight: Float,
         shortEdge: Float,
         regularFace: Typeface,
-        boldFace: Typeface
+        boldFace: Typeface,
+        logo: Bitmap?,
+        accent: Int
     ) {
         val dateTextSize = shortEdge * 0.036f
         val addrTextSize = shortEdge * 0.028f
@@ -285,7 +296,8 @@ object WatermarkRenderer {
 
         val dateFm = datePaint.fontMetrics
         val addrFm = addrPaint.fontMetrics
-        val dateHeight = dateFm.descent - dateFm.ascent
+        val hasDate = dateText.isNotBlank()
+        val dateHeight = if (hasDate) dateFm.descent - dateFm.ascent else 0f
         val addrLineH = addrFm.descent - addrFm.ascent
 
         val hasLine1 = line1.isNotBlank()
@@ -295,23 +307,30 @@ object WatermarkRenderer {
             hasLine1 || hasLine2 -> addrLineH
             else -> 0f
         }
-        val totalHeight = dateHeight + (if (addrBlockH > 0f) blockSpacing + addrBlockH else 0f)
+        val dateAddressGap = if (hasDate && addrBlockH > 0f) blockSpacing else 0f
+        val totalHeight = dateHeight + dateAddressGap + addrBlockH
         val blockTop = canvasHeight - margin - totalHeight
         val contentLeft = margin + barWidth + barGap
 
-        // Orange vertical accent bar
-        val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#FF7A00")
+        if (logo != null) {
+            val logoWidth = shortEdge * WatermarkLogoSizeFraction * min(1f, logo.width.toFloat() / logo.height)
+            val logoHeight = logoWidth * logo.height / logo.width
+            val logoBottom = blockTop - if (totalHeight > 0f) shortEdge * WatermarkLogoGapFraction else 0f
+            val logoRect = RectF(margin, logoBottom - logoHeight, margin + logoWidth, logoBottom)
+            canvas.drawBitmap(logo, null, logoRect, Paint(Paint.FILTER_BITMAP_FLAG))
         }
+        if (totalHeight <= 0f) return
+
+        val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
         val barRect = RectF(margin, blockTop, margin + barWidth, canvasHeight - margin)
         canvas.drawRoundRect(barRect, barWidth * 0.5f, barWidth * 0.5f, barPaint)
 
         // Tanggal rata kiri sejajar alamat, tanpa box hitam (drop shadow pada datePaint).
-        canvas.drawText(dateText, contentLeft, blockTop - dateFm.ascent, datePaint)
+        if (hasDate) canvas.drawText(dateText, contentLeft, blockTop - dateFm.ascent, datePaint)
 
         // Two address lines
         val maxAddrWidth = canvasWidth * 0.74f - contentLeft
-        var currentY = blockTop + dateHeight + blockSpacing - addrFm.ascent
+        var currentY = blockTop + dateHeight + dateAddressGap - addrFm.ascent
         if (hasLine1) {
             val clipped1 = ellipsize(line1, addrPaint, maxAddrWidth)
             canvas.drawText(clipped1, contentLeft, currentY, addrPaint)

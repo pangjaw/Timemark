@@ -7,6 +7,8 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
+import android.util.Log
 import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
 import com.google.gson.GsonBuilder
@@ -35,7 +37,8 @@ class PhotoStorageManager(private val context: Context) {
         slot: PhotoSlot,
         presetDateTime: LocalDateTime,
         location: LocationState,
-        deletePrevious: Boolean = true
+        deletePrevious: Boolean = true,
+        deleteOriginalPrevious: Boolean = true
     ): CapturedSlotPhoto {
         val rowFolderName = buildRowFolderName(row)
         val relativeDir = "Pictures/Timemark/$workDateIso/$rowFolderName"
@@ -43,7 +46,9 @@ class PhotoStorageManager(private val context: Context) {
         internalDir.mkdirs()
 
         val previous = row.photoFor(slot)
-        if (deletePrevious && previous != null) deleteCapturedPhoto(previous)
+        if (deletePrevious && previous != null) {
+            deleteCapturedPhoto(previous, deleteOriginal = deleteOriginalPrevious)
+        }
 
         // File lama yang masih dipakai baris lain tidak boleh dihapus maupun ditimpa.
         // Replace memakai nama unik agar baris lain tetap menunjuk file lama yang utuh.
@@ -65,7 +70,9 @@ class PhotoStorageManager(private val context: Context) {
             localPath = internalFile.absolutePath,
             mediaStoreUri = mediaUri?.toString(),
             capturedAtTimestamp = ScheduleCalculator.formatExifTimestamp(presetDateTime),
-            stampedLocationText = location.formattedCoordinates()
+            stampedLocationText = location.formattedCoordinates(),
+            captureVersion = System.currentTimeMillis(),
+            captureLocation = location
         )
     }
 
@@ -110,9 +117,13 @@ class PhotoStorageManager(private val context: Context) {
         try {
             for (row in targets) {
                 val preset = ScheduleCalculator.slotDateTime(workDateIso, row, slot)
+                val renderStartedAt = SystemClock.elapsedRealtimeNanos()
                 val stamped = runCatching {
                     WatermarkRenderer.stampExisting(context, bitmap, preset, location, config)
                 }.getOrNull() ?: continue
+                if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+                    Log.d("CaptureTiming", "spread_render_ms=${(SystemClock.elapsedRealtimeNanos() - renderStartedAt) / 1_000_000}")
+                }
                 try {
                     val folderName = buildRowFolderName(row)
                     val internalDir = File(context.filesDir, "photos/$workDateIso/$folderName")
@@ -129,7 +140,9 @@ class PhotoStorageManager(private val context: Context) {
                         mediaStoreUri = mediaUri?.toString(),
                         capturedAtTimestamp = ScheduleCalculator.formatExifTimestamp(preset),
                         stampedLocationText = location.formattedCoordinates(),
-                        originalUri = originalUri
+                        originalUri = originalUri,
+                        captureVersion = System.currentTimeMillis(),
+                        captureLocation = location
                     )
                 } finally {
                     stamped.recycle()
@@ -174,7 +187,9 @@ class PhotoStorageManager(private val context: Context) {
             localPath = internalFile.absolutePath,
             mediaStoreUri = mediaUri?.toString(),
             capturedAtTimestamp = workDateIso,
-            stampedLocationText = location.formattedCoordinates()
+            stampedLocationText = location.formattedCoordinates(),
+            captureVersion = System.currentTimeMillis(),
+            captureLocation = location
         )
     }
 
@@ -240,7 +255,6 @@ class PhotoStorageManager(private val context: Context) {
     fun restampPhotosForSchedule(
         workDateIso: String,
         rows: List<ScheduleRow>,
-        location: LocationState,
         config: WatermarkConfig
     ): Pair<List<ScheduleRow>, Int> {
         // Foto yang dirujuk lebih dari satu baris tidak di-restamp: perubahan jam
@@ -263,8 +277,9 @@ class PhotoStorageManager(private val context: Context) {
                     return@forEach
                 }
                 val originalUri = photo.originalUri ?: return@forEach
+                val captureLocation = photo.captureLocation ?: recoverLegacyCaptureLocation(photo) ?: return@forEach
                 val restamped = runCatching {
-                    restampOne(workDateIso, row, slot, photo, originalUri, preset, location, config)
+                    restampOne(workDateIso, row, slot, photo, originalUri, preset, captureLocation, config)
                 }.getOrNull() ?: return@forEach
                 photos[slot.name] = restamped
                 changed = true
@@ -282,17 +297,17 @@ class PhotoStorageManager(private val context: Context) {
         photo: CapturedSlotPhoto,
         originalUri: String,
         presetDateTime: LocalDateTime,
-        location: LocationState,
+        captureLocation: LocationState,
         config: WatermarkConfig
     ): CapturedSlotPhoto? {
         val bitmap = readBitmap(originalUri) ?: return null
         return try {
-            val stamped = WatermarkRenderer.stampExisting(context, bitmap, presetDateTime, location, config)
+            val stamped = WatermarkRenderer.stampExisting(context, bitmap, presetDateTime, captureLocation, config)
             try {
                 // Timpa file yang sama (internal + galeri) agar tidak ada foto dobel.
                 val internalFile = File(photo.localPath)
                 internalFile.parentFile?.mkdirs()
-                writeJpegWithExif(stamped, internalFile, presetDateTime, location)
+                writeJpegWithExif(stamped, internalFile, presetDateTime, captureLocation)
                 val overwritten = photo.mediaStoreUri?.let { uriStr ->
                     runCatching {
                         context.contentResolver.openOutputStream(Uri.parse(uriStr), "wt")?.use { out ->
@@ -313,7 +328,9 @@ class PhotoStorageManager(private val context: Context) {
                 photo.copy(
                     mediaStoreUri = mediaUri,
                     capturedAtTimestamp = ScheduleCalculator.formatExifTimestamp(presetDateTime),
-                    stampedLocationText = location.formattedCoordinates()
+                    stampedLocationText = captureLocation.formattedCoordinates(),
+                    captureVersion = System.currentTimeMillis(),
+                    captureLocation = captureLocation
                 )
             } finally {
                 stamped.recycle()
@@ -321,6 +338,45 @@ class PhotoStorageManager(private val context: Context) {
         } finally {
             bitmap.recycle()
         }
+    }
+
+    /**
+     * Foto lama tanpa [CapturedSlotPhoto.captureLocation]: pulihkan titik historis dari
+     * EXIF Asli (lebih dahulu, tidak ikut tertimpa restamp lama), lalu file tersimpan.
+     * Null berarti metadata tidak terbaca: lewati restamp agar metadata lama utuh.
+     */
+    private fun recoverLegacyCaptureLocation(photo: CapturedSlotPhoto): LocationState? {
+        photo.originalUri?.let { uri ->
+            val fromOriginal = readLocationFromUri(uri)
+            if (fromOriginal != null) return fromOriginal
+        }
+        val localFile = File(photo.localPath)
+        if (!localFile.exists()) return null
+        return runCatching {
+            extractLocationFromExif(ExifInterface(localFile.absolutePath))
+        }.getOrNull()
+    }
+
+    private fun readLocationFromUri(uriString: String): LocationState? = runCatching {
+        val uri = Uri.parse(uriString)
+        val stream = if (uri.scheme == "content") {
+            context.contentResolver.openInputStream(uri)
+        } else {
+            File(uri.path ?: uriString).takeIf { it.exists() }?.inputStream()
+        }
+        stream?.use { extractLocationFromExif(ExifInterface(it)) }
+    }.getOrNull()
+
+    private fun extractLocationFromExif(exif: ExifInterface): LocationState? {
+        val latLong = exif.latLong
+        val description = exif.getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION)?.trim().orEmpty()
+        if (latLong == null) {
+            if (exif.getAttribute(ExifInterface.TAG_MAKE) != "Timemark Sintelis") return null
+            return LocationState(addressLine1 = description)
+        }
+        val (latitude, longitude) = latLong
+        if (latitude !in -90.0..90.0 || longitude !in -180.0..180.0) return null
+        return LocationState(latitude, longitude, addressLine1 = description, hasGpsFix = true)
     }
 
     private fun readBitmap(uriString: String): Bitmap? = runCatching {
@@ -522,6 +578,7 @@ class PhotoStorageManager(private val context: Context) {
         presetDateTime: LocalDateTime,
         location: LocationState
     ) {
+        val startedAt = SystemClock.elapsedRealtimeNanos()
         FileOutputStream(destFile).use { fos ->
             bitmap.compress(Bitmap.CompressFormat.JPEG, 94, fos)
         }
@@ -533,10 +590,15 @@ class PhotoStorageManager(private val context: Context) {
         exif.setAttribute(ExifInterface.TAG_MAKE, "Timemark Sintelis")
         exif.setAttribute(
             ExifInterface.TAG_IMAGE_DESCRIPTION,
-            "${location.addressLine1}, ${location.addressLine2}"
+            listOf(location.addressLine1, location.addressLine2).filter { it.isNotBlank() }.joinToString(", ")
         )
-        exif.setLatLong(location.latitude, location.longitude)
+        if (location.hasCoordinates) {
+            exif.setLatLong(checkNotNull(location.latitude), checkNotNull(location.longitude))
+        }
         exif.saveAttributes()
+        if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            Log.d("CaptureTiming", "jpeg_exif_ms=${(SystemClock.elapsedRealtimeNanos() - startedAt) / 1_000_000}")
+        }
     }
 
     private fun publishToMediaStore(
@@ -544,6 +606,7 @@ class PhotoStorageManager(private val context: Context) {
         relativePath: String,
         displayName: String
     ): Uri? {
+        val startedAt = SystemClock.elapsedRealtimeNanos()
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
@@ -569,6 +632,9 @@ class PhotoStorageManager(private val context: Context) {
             values.clear()
             values.put(MediaStore.Images.Media.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
+            if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+                Log.d("CaptureTiming", "media_publish_ms=${(SystemClock.elapsedRealtimeNanos() - startedAt) / 1_000_000}")
+            }
             uri
         } else {
             @Suppress("DEPRECATION")
@@ -583,7 +649,11 @@ class PhotoStorageManager(private val context: Context) {
                 @Suppress("DEPRECATION")
                 put(MediaStore.Images.Media.DATA, targetFile.absolutePath)
             }
-            context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+                Log.d("CaptureTiming", "media_publish_ms=${(SystemClock.elapsedRealtimeNanos() - startedAt) / 1_000_000}")
+            }
+            uri
         }
     }
 }

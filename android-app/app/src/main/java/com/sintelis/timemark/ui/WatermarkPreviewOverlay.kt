@@ -1,12 +1,15 @@
 package com.sintelis.timemark.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -19,25 +22,35 @@ import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sintelis.timemark.R
+import com.sintelis.timemark.data.WatermarkLogoStore
 import com.sintelis.timemark.domain.LocationState
 import com.sintelis.timemark.domain.ScheduleCalculator
 import com.sintelis.timemark.domain.WatermarkConfig
+import com.sintelis.timemark.domain.WatermarkLogoGapFraction
+import com.sintelis.timemark.domain.WatermarkLogoSizeFraction
+import com.sintelis.timemark.domain.watermarkCoordinates
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.time.LocalDateTime
 
 private val RobotoCondensedFamily = FontFamily(
@@ -55,6 +68,8 @@ fun WatermarkPreviewOverlay(
     includeTime: Boolean = true,
     onClickDate: (() -> Unit)? = null,
     onClickLocation: (() -> Unit)? = null,
+    onClickAddress: (() -> Unit)? = null,
+    onClickLogo: (() -> Unit)? = null,
     onClickBrand: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -64,12 +79,16 @@ fun WatermarkPreviewOverlay(
         blurRadius = 6f
     )
 
-    Box(modifier = modifier.fillMaxSize().padding(12.dp)) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val shortEdge = minOf(maxWidth, maxHeight)
+        val margin = shortEdge * 0.032f
+        val bottomBlockWidth = maxWidth * 0.74f - margin
         // Top-left GPS pill
         if (config.showGpsPill) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
+                    .padding(margin)
                     .clip(RoundedCornerShape(8.dp))
                     .background(Color.Black.copy(alpha = 0.55f))
                     .then(if (onClickLocation != null) Modifier.clickable(onClick = onClickLocation) else Modifier)
@@ -84,7 +103,7 @@ fun WatermarkPreviewOverlay(
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
-                    text = location.formattedCoordinates(),
+                    text = location.watermarkCoordinates(config.coordinateFormat, config.accuracyUnit).ifBlank { "Menunggu GPS" },
                     color = Color.White,
                     fontSize = 12.sp,
                     fontFamily = RobotoCondensedFamily
@@ -97,6 +116,7 @@ fun WatermarkPreviewOverlay(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
+                    .padding(margin)
                     .clip(RoundedCornerShape(6.dp))
                     .background(TimemarkOrange.copy(alpha = 0.9f))
                     .padding(horizontal = 8.dp, vertical = 4.dp)
@@ -111,72 +131,66 @@ fun WatermarkPreviewOverlay(
         }
 
         // Bottom-left bar + tanggal tanpa box + 2-line address
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(end = 96.dp)
-                .height(IntrinsicSize.Min),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(4.dp)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(TimemarkOrange)
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Box(
-                    modifier = Modifier.then(
-                        if (onClickDate != null) Modifier.clickable(onClick = onClickDate) else Modifier
-                    )
-                ) {
-                    Text(
-                        text = if (includeTime) {
-                            ScheduleCalculator.formatWatermarkDateTime(
-                                presetDateTime,
-                                config.dateFormatStyle
-                            )
-                        } else {
-                            ScheduleCalculator.formatWatermarkDateOnly(
-                                presetDateTime,
-                                config.dateFormatStyle
-                            )
-                        },
-                        style = TextStyle(
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontFamily = RobotoCondensedFamily,
-                            fontWeight = FontWeight.Bold,
-                            shadow = dropShadow
-                        )
+        val hasAddress = config.showAddress && (location.addressLine1.isNotBlank() || location.addressLine2.isNotBlank() || onClickAddress != null)
+        val hasText = config.showDate || hasAddress
+        Column(Modifier.align(Alignment.BottomStart).padding(margin), verticalArrangement = Arrangement.spacedBy(shortEdge * WatermarkLogoGapFraction)) {
+            if (config.showLogo) {
+                val context = LocalContext.current
+                val logo = produceState<android.graphics.Bitmap?>(null, config.logoFileName, context) {
+                    value = withContext(Dispatchers.IO) { WatermarkLogoStore.load(context, config.logoFileName) }
+                }
+                logo.value?.let { bitmap ->
+                    val aspect = bitmap.width.toFloat() / bitmap.height
+                    Image(
+                        bitmap = bitmap.asImageBitmap(),
+                        contentDescription = "Logo watermark",
+                        modifier = Modifier.width(shortEdge * WatermarkLogoSizeFraction * minOf(1f, aspect))
+                            .aspectRatio(aspect)
+                            .then(if (onClickLogo != null) Modifier.clickable(onClick = onClickLogo) else Modifier)
                     )
                 }
-                Column(
-                    modifier = Modifier
-                        .then(if (onClickLocation != null) Modifier.clickable(onClick = onClickLocation) else Modifier)
+            }
+            if (hasText) {
+                Row(
+                    modifier = Modifier.width(bottomBlockWidth).height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(shortEdge * 0.018f)
                 ) {
-                    if (location.addressLine1.isNotBlank()) {
-                        Text(
-                            text = location.addressLine1,
-                            style = TextStyle(
-                                color = Color.White,
-                                fontSize = 11.sp,
-                                fontFamily = RobotoCondensedFamily,
-                                shadow = dropShadow
+                    val barWidth = shortEdge * 0.0085f
+                    Box(
+                        modifier = Modifier.width(barWidth).fillMaxHeight()
+                            .clip(RoundedCornerShape(barWidth / 2)).background(Color(config.accentColor.argb))
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(shortEdge * 0.014f)) {
+                        if (config.showDate) {
+                            val dateText = if (includeTime) {
+                                ScheduleCalculator.formatWatermarkDateTime(presetDateTime, config.dateFormatStyle)
+                            } else {
+                                ScheduleCalculator.formatWatermarkDateOnly(presetDateTime, config.dateFormatStyle)
+                            }
+                            Text(
+                                text = dateText,
+                                modifier = if (onClickDate != null) Modifier.clickable(onClick = onClickDate) else Modifier,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = TextStyle(Color.White, 12.sp, FontWeight.Bold, fontFamily = RobotoCondensedFamily, shadow = dropShadow)
                             )
-                        )
-                    }
-                    if (location.addressLine2.isNotBlank()) {
-                        Text(
-                            text = location.addressLine2,
-                            style = TextStyle(
-                                color = Color.White,
-                                fontSize = 11.sp,
-                                fontFamily = RobotoCondensedFamily,
-                                shadow = dropShadow
-                            )
-                        )
+                        }
+                        if (hasAddress) {
+                            val addresses = listOf(location.addressLine1, location.addressLine2).filter { it.isNotBlank() }
+                            Column(
+                                modifier = if (onClickAddress != null) Modifier.clickable(onClick = onClickAddress) else Modifier,
+                                verticalArrangement = Arrangement.spacedBy(shortEdge * 0.008f)
+                            ) {
+                                addresses.ifEmpty { listOf("Atur alamat") }.forEach { line ->
+                                    Text(
+                                        text = line,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = TextStyle(Color.White, 11.sp, fontFamily = RobotoCondensedFamily, shadow = dropShadow)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -187,6 +201,7 @@ fun WatermarkPreviewOverlay(
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
+                    .padding(margin)
                     .then(if (onClickBrand != null) Modifier.clickable(onClick = onClickBrand) else Modifier),
                 horizontalAlignment = Alignment.End
             ) {
